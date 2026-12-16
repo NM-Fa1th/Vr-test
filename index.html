@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Лазерне додзьо</title>
-<meta name="claude:search" content="3D-тир у японській тренувальній залі: затримай погляд на мішені 2 секунди, і лазер її спалить. Раунд триває хвилину. Є режим телефона та VR з поділом екрана для картонного шолома.">
+<meta name="claude:search" content="3D-тир у японській тренувальній залі: затримай погляд на мішені 1 секунду, і лазер її спалить. Раунд триває хвилину. Є режим телефона та VR з поділом екрана для картонного шолома.">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
 <style>
 :root{--ink:#1c1410;--paper:#f3e9d2;--red:#c0392b}
@@ -23,7 +23,7 @@ button[aria-pressed=true]{background:var(--red);border-color:var(--red)}
 body.vr #bar,body.vr #msg{display:none}
 body.vr #exit{display:block}
 </style>
-<div id="msg">Затримай погляд на «СТАРТ» 2 секунди. Роздивлятися можна пальцем або поворотом телефона.</div>
+<div id="msg">Затримай погляд на «СТАРТ» 1 секунду. Роздивлятися можна пальцем або поворотом телефона.</div>
 <div id="bar">
   <button id="phone" aria-pressed="true">Телефон</button>
   <button id="vr" aria-pressed="false">VR бокс</button>
@@ -35,7 +35,7 @@ body.vr #exit{display:block}
 const $ = id => document.getElementById(id);
 if (!window.THREE) { $('msg').textContent = 'Не вдалося завантажити Three.js. Перевір інтернет і онови сторінку.'; throw new Error('no three'); }
 
-const ROUND = 60, LIFE = 5, DWELL = 2;
+const ROUND = 60, LIFE = 5, DWELL = 1;
 const renderer = new THREE.WebGLRenderer({antialias:true});
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 document.body.prepend(renderer.domElement);
@@ -125,7 +125,7 @@ function panel(w, h, pw, ph, x, y, z) {
 const board = panel(4, .8, 640, 128, 0, 3.75, -11.6);
 const startBtn = panel(2.4, 1, 480, 200, 0, 1.7, 0);
 startBtn.userData.kind = 'start';
-startBtn.draw([['СТАРТ', 86], ['дивись 2 секунди', 34]]);
+startBtn.draw([['СТАРТ', 86], ['дивись 1 секунду', 34]]);
 
 /* ---------- targets ---------- */
 const rings = tex(256, 256, g => {
@@ -202,7 +202,7 @@ function finish() {
   playing = false; [...targets].forEach(remove);
   best = Math.max(best, score);
   try { localStorage.setItem('dojo-best', best); } catch (e) {}
-  startBtn.draw([[`Бали: ${score}`, 60], [`Мішеней: ${hits}  •  рекорд: ${best}`, 30], ['Ще раз: дивись 2 с', 30]]);
+  startBtn.draw([[`Бали: ${score}`, 60], [`Мішеней: ${hits}  •  рекорд: ${best}`, 30], ['Ще раз: дивись 1 с', 30]]);
   startBtn.visible = true; startBtn.userData.cooldown = 2;
   beep(520, 130, .8, 'triangle');
 }
