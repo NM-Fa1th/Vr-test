@@ -23,7 +23,7 @@ button[aria-pressed=true]{background:var(--red);border-color:var(--red)}
 body.vr #bar,body.vr #msg{display:none}
 body.vr #exit{display:block}
 </style>
-<div id="msg">Щоб почати, наведи приціл униз на «СТАРТ». Якщо камера не рухається, торкнися екрана. Роздивлятися можна пальцем або поворотом телефона.</div>
+<div id="msg">v5 · Щоб почати, наведи приціл униз на «СТАРТ». Якщо камера не рухається, торкнися екрана. Роздивлятися можна пальцем або поворотом телефона.</div>
 <div id="bar">
   <button id="phone" aria-pressed="true">Телефон</button>
   <button id="vr" aria-pressed="false">VR бокс</button>
@@ -33,6 +33,7 @@ body.vr #exit{display:block}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
+addEventListener('error', e => { $('msg').textContent = 'Помилка: ' + e.message + ' (рядок ' + e.lineno + ')'; $('msg').style.display = 'block'; });
 if (!window.THREE) { $('msg').textContent = 'Не вдалося завантажити Three.js. Перевір інтернет і онови сторінку.'; throw new Error('no three'); }
 
 const ROUND = 60, LIFE = 5, DWELL = 1, GRACE = .35;
@@ -327,6 +328,14 @@ function unlock() {
 
 /* ---------- modes ---------- */
 let vr = false, wake = null;
+async function keepAwake() {
+  try {
+    if (document.visibilityState === 'visible' && (!wake || wake.released)) wake = await navigator.wakeLock.request('screen');
+  } catch (e) {}
+}
+document.addEventListener('visibilitychange', keepAwake);
+addEventListener('pointerdown', keepAwake);
+keepAwake();
 async function setVR(on) {
   vr = on; document.body.classList.toggle('vr', on);
   $('vr').setAttribute('aria-pressed', on); $('phone').setAttribute('aria-pressed', !on);
@@ -336,7 +345,7 @@ async function setVR(on) {
       await screen.orientation.lock('landscape');
     } else if (document.fullscreenElement) await document.exitFullscreen();
   } catch (e) {}
-  try { if (on) wake = await navigator.wakeLock.request('screen'); else if (wake) { await wake.release(); wake = null; } } catch (e) {}
+  keepAwake();
   needCenter = true; resize();
 }
 $('vr').onclick = () => { unlock(); setVR(true); };
