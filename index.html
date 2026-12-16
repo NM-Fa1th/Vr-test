@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<title>Лазерне додзьо</title>
+<meta name="claude:search" content="3D-тир у японській тренувальній залі: затримай погляд на мішені 2 секунди, і лазер її спалить. Раунд триває хвилину. Є режим телефона та VR з поділом екрана для картонного шолома.">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<style>
+:root{--ink:#1c1410;--paper:#f3e9d2;--red:#c0392b}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--ink);color:var(--paper);font-family:system-ui,sans-serif}
+canvas{display:block;touch-action:none}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#bar{position:fixed;left:8px;right:8px;bottom:12px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+button{font:600 15px system-ui;padding:10px 14px;border-radius:8px;border:1px solid var(--paper);background:rgba(28,20,16,.8);color:var(--paper)}
+button[aria-pressed=true]{background:var(--red);border-color:var(--red)}
+#msg{position:fixed;left:8px;right:8px;top:8px;text-align:center;font-size:13px;text-shadow:0 1px 3px #000;pointer-events:none}
+#exit{position:fixed;top:6px;left:6px;display:none;opacity:.6;padding:6px 10px}
+body.vr #bar,body.vr #msg{display:none}
+body.vr #exit{display:block}
+</style>
+<div id="msg">Затримай погляд на «СТАРТ» 2 секунди. Роздивлятися можна пальцем або поворотом телефона.</div>
+<div id="bar">
+  <button id="phone" aria-pressed="true">Телефон</button>
+  <button id="vr" aria-pressed="false">VR бокс</button>
+  <button id="center">Центрувати</button>
+</div>
+<button id="exit">✕</button>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+if (!window.THREE) { $('msg').textContent = 'Не вдалося завантажити Three.js. Перевір інтернет і онови сторінку.'; throw new Error('no three'); }
+
+const ROUND = 60, LIFE = 5, DWELL = 2;
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1c1410);
+const camera = new THREE.PerspectiveCamera(75, 1, 0.05, 100);
+camera.position.set(0, 1.6, 6);
+scene.add(camera);
+const stereo = new THREE.StereoCamera();
+stereo.eyeSep = 0.064;
+
+/* ---------- textures ---------- */
+function tex(w, h, draw, rx = 1, ry = 1) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry);
+  return t;
+}
+const tatami = tex(256, 512, (g, w, h) => {
+  g.fillStyle = '#a9a25f'; g.fillRect(0,0,w,h);
+  for (let y = 0; y < h; y += 4) { g.fillStyle = y % 8 ? '#b4ac68' : '#9c9554'; g.fillRect(0,y,w,2); }
+  g.fillStyle = '#23351f'; g.fillRect(0,0,14,h); g.fillRect(w-14,0,14,h); g.fillRect(0,0,w,4);
+}, 6, 6);
+const shoji = tex(256, 256, (g, w, h) => {
+  g.fillStyle = '#efe3c4'; g.fillRect(0,0,w,h);
+  g.fillStyle = '#4a2f1b';
+  for (let x = 0; x <= w; x += 64) g.fillRect(x-3,0,6,h);
+  for (let y = 0; y <= 180; y += 60) g.fillRect(0,y-3,w,6);
+  g.fillStyle = '#6b4428'; g.fillRect(0,188,w,68);
+  g.fillStyle = '#4a2f1b'; g.fillRect(0,0,8,h); g.fillRect(w-8,0,8,h);
+}, 8, 1);
+const wood = tex(128, 128, (g, w, h) => {
+  g.fillStyle = '#5a361f'; g.fillRect(0,0,w,h);
+  for (let i = 0; i < 70; i++) { g.fillStyle = i % 2 ? '#6b4228' : '#47291641'; g.fillRect(Math.random()*w, 0, 1 + Math.random()*2, h); }
+});
+
+/* ---------- dojo ---------- */
+const basic = o => new THREE.MeshBasicMaterial(o);
+const lam = o => new THREE.MeshLambertMaterial(o);
+function add(geo, mat, x, y, z, ry = 0, rx = 0) {
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x,y,z); m.rotation.set(rx,ry,0); scene.add(m); return m;
+}
+const room = [];
+room.push(add(new THREE.PlaneGeometry(12,20), lam({map:tatami}), 0,0,-2, 0,-Math.PI/2));
+room.push(add(new THREE.PlaneGeometry(12,20), lam({map:wood}), 0,4.6,-2, 0,Math.PI/2));
+room.push(add(new THREE.PlaneGeometry(20,4.6), lam({map:shoji}), -6,2.3,-2, Math.PI/2));
+room.push(add(new THREE.PlaneGeometry(20,4.6), lam({map:shoji}), 6,2.3,-2, -Math.PI/2));
+room.push(add(new THREE.PlaneGeometry(12,4.6), lam({color:0xcdbb93}), 0,2.3,-12));
+room.push(add(new THREE.PlaneGeometry(12,4.6), lam({map:shoji}), 0,2.3,8, Math.PI));
+const woodMat = lam({map:wood});
+for (let z = -11.8; z <= 8; z += 4) {
+  for (const x of [-5.85, 5.85]) add(new THREE.BoxGeometry(.28,4.6,.28), woodMat, x,2.3,z);
+  add(new THREE.BoxGeometry(12,.22,.28), woodMat, 0,4.45,z);
+}
+add(new THREE.BoxGeometry(12,.5,.1), woodMat, 0,.25,-11.9);
+for (const x of [-4.6, 4.6]) for (const z of [-7, -1, 4]) {
+  add(new THREE.SphereGeometry(.32,16,12), basic({color:0xffc977}), x,3.6,z).scale.y = 1.25;
+  add(new THREE.CylinderGeometry(.18,.18,.07,12), woodMat, x,4.02,z);
+  add(new THREE.CylinderGeometry(.18,.18,.07,12), woodMat, x,3.18,z);
+}
+for (const [x, ch] of [[-4.6,'心'], [4.6,'道']]) {
+  add(new THREE.PlaneGeometry(1.1,2.6), basic({map:tex(220,520,(g,w,h)=>{
+    g.fillStyle='#7d2a1f'; g.fillRect(0,0,w,h); g.fillStyle='#f3e9d2'; g.fillRect(20,50,w-40,h-100);
+    g.fillStyle='#1c1410'; g.font='bold 140px serif'; g.textAlign='center'; g.textBaseline='middle'; g.fillText(ch,w/2,h/2);
+  })}), x,2.2,-11.93);
+}
+scene.add(new THREE.HemisphereLight(0xfff1d6, 0x55402c, .85));
+const sun = new THREE.DirectionalLight(0xffe0b0, .35); sun.position.set(2,5,6); scene.add(sun);
+
+/* ---------- scoreboard and start button (visible in both eyes) ---------- */
+function panel(w, h, pw, ph, x, y, z) {
+  const c = document.createElement('canvas'); c.width = pw; c.height = ph;
+  const t = new THREE.CanvasTexture(c); t.minFilter = THREE.LinearFilter;
+  const m = add(new THREE.PlaneGeometry(w,h), basic({map:t}), x,y,z);
+  m.draw = lines => {
+    const g = c.getContext('2d');
+    g.fillStyle = '#1c1410'; g.fillRect(0,0,pw,ph);
+    g.strokeStyle = '#c0392b'; g.lineWidth = 10; g.strokeRect(5,5,pw-10,ph-10);
+    g.fillStyle = '#f3e9d2'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    lines.forEach(([s, size], i) => { g.font = `bold ${size}px system-ui,sans-serif`; g.fillText(s, pw/2, ph*(i+.5)/lines.length, pw-30); });
+    t.needsUpdate = true;
+  };
+  return m;
+}
+const board = panel(4, .8, 640, 128, 0, 3.75, -11.6);
+const startBtn = panel(2.4, 1, 480, 200, 0, 1.7, 0);
+startBtn.userData.kind = 'start';
+startBtn.draw([['СТАРТ', 86], ['дивись 2 секунди', 34]]);
+
+/* ---------- targets ---------- */
+const rings = tex(256, 256, g => {
+  [[126,'#f3e9d2'],[100,'#c0392b'],[72,'#f3e9d2'],[46,'#c0392b'],[20,'#e8b530']].forEach(([r,c]) => {
+    g.fillStyle = c; g.beginPath(); g.arc(128,128,r,0,7); g.fill();
+  });
+});
+const targets = [];
+function spawn() {
+  const small = Math.random() < .3, r = small ? .3 : .5;
+  let x, y, tries = 0;
+  do { x = (Math.random()-.5)*7.5; y = .9 + Math.random()*2; }
+  while (tries++ < 30 && targets.some(t => Math.hypot(t.position.x-x, t.position.y-y) < 1.2));
+  const t = add(new THREE.CircleGeometry(r,40), basic({map:rings, transparent:true}), x,y,-10.5);
+  t.add(new THREE.Mesh(new THREE.BoxGeometry(.08,y,.05), woodMat));
+  t.children[0].position.set(0, -y/2 - r*.5, -.05);
+  t.userData = {kind:'target', life:LIFE, pts: small ? 20 : 10};
+  targets.push(t);
+}
+function remove(t) { scene.remove(t); targets.splice(targets.indexOf(t), 1); }
+
+/* ---------- reticle, laser, effects ---------- */
+const reticle = new THREE.Group(); reticle.position.z = -2; camera.add(reticle);
+const overlay = c => basic({color:c, depthTest:false, transparent:true});
+const dot = new THREE.Mesh(new THREE.CircleGeometry(.007,16), overlay(0xffffff));
+const arc = new THREE.Mesh(new THREE.BufferGeometry(), overlay(0xff3322));
+dot.renderOrder = arc.renderOrder = 10; reticle.add(dot, arc);
+let shown = -1;
+function setArc(p) {
+  const n = Math.round(p*40); if (n === shown) return; shown = n;
+  arc.geometry.dispose();
+  arc.geometry = n ? new THREE.RingGeometry(.022,.034,40,1,Math.PI/2,-Math.PI*2*n/40) : new THREE.BufferGeometry();
+}
+const fx = [];
+function effect(mesh, life, step) { scene.add(mesh); fx.push({mesh, life, max:life, step}); }
+function fire(point) {
+  for (const side of [-.09, .09]) {
+    const from = camera.localToWorld(new THREE.Vector3(side, -.07, -.25));
+    const beam = new THREE.Group();
+    for (const [r, c, o] of [[.008,0xffdddd,1], [.028,0xff1500,.5]]) {
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(r,r,from.distanceTo(point),8,1,true), basic({color:c, transparent:true, opacity:o}));
+      m.rotation.x = Math.PI/2; beam.add(m);
+    }
+    beam.position.copy(from).add(point).multiplyScalar(.5); beam.lookAt(point);
+    effect(beam, .3);
+  }
+  beep(900, 90, .3, 'sawtooth');
+}
+function burst(p) {
+  for (let i = 0; i < 24; i++) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(.09,.09,.02), basic({color: i%3 ? 0xff6a00 : 0xf3e9d2}));
+    m.position.copy(p);
+    const v = new THREE.Vector3((Math.random()-.5)*4, Math.random()*3, Math.random()*2);
+    effect(m, .8, dt => { v.y -= 7*dt; m.position.addScaledVector(v, dt); m.rotation.x += 9*dt; m.rotation.z += 7*dt; });
+  }
+}
+let audio;
+function beep(f, f2, dur, type = 'sine') {
+  if (!audio) return;
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+  o.type = type; o.frequency.setValueAtTime(f,t); o.frequency.exponentialRampToValueAtTime(f2,t+dur);
+  g.gain.setValueAtTime(.12,t); g.gain.exponentialRampToValueAtTime(.001,t+dur);
+  o.connect(g).connect(audio.destination); o.start(t); o.stop(t+dur);
+}
+
+/* ---------- game ---------- */
+let playing = false, time = 0, score = 0, hits = 0, best = 0, nextSpawn = 0, gazed = null, dwell = 0, lastBoard = '';
+try { best = +localStorage.getItem('dojo-best') || 0; } catch (e) {}
+function start() {
+  playing = true; time = ROUND; score = hits = 0; nextSpawn = 0; startBtn.visible = false;
+  beep(330, 660, .4);
+}
+function finish() {
+  playing = false; [...targets].forEach(remove);
+  best = Math.max(best, score);
+  try { localStorage.setItem('dojo-best', best); } catch (e) {}
+  startBtn.draw([[`Бали: ${score}`, 60], [`Мішеней: ${hits}  •  рекорд: ${best}`, 30], ['Ще раз: дивись 2 с', 30]]);
+  startBtn.visible = true; startBtn.userData.cooldown = 2;
+  beep(520, 130, .8, 'triangle');
+}
+const ray = new THREE.Raycaster(), center = new THREE.Vector2();
+function update(dt) {
+  if (playing) {
+    time -= dt; nextSpawn -= dt;
+    if (nextSpawn <= 0 && targets.length < 3) { spawn(); nextSpawn = .8 + Math.random()*.8; }
+    for (const t of [...targets]) {
+      t.userData.life -= dt;
+      t.scale.setScalar(Math.max(.01, Math.min(1, (LIFE-t.userData.life)*5, t.userData.life*4)));
+      if (t.userData.life <= 0) remove(t);
+    }
+    if (time <= 0) finish();
+  } else if (startBtn.userData.cooldown > 0) startBtn.userData.cooldown -= dt;
+
+  scene.updateMatrixWorld();
+  ray.setFromCamera(center, camera);
+  const ready = startBtn.visible && !(startBtn.userData.cooldown > 0);
+  const hit = ray.intersectObjects(ready ? [startBtn] : targets)[0];
+  const obj = hit ? hit.object : null;
+  if (obj !== gazed) { gazed = obj; dwell = 0; }
+  if (gazed) {
+    dwell += dt;
+    if (dwell >= DWELL) {
+      fire(hit.point);
+      if (gazed.userData.kind === 'start') start();
+      else { score += gazed.userData.pts; hits++; burst(gazed.position); remove(gazed); beep(180, 50, .4, 'square'); }
+      gazed = null; dwell = 0;
+    }
+  }
+  setArc(gazed ? dwell/DWELL : 0);
+
+  for (let i = fx.length-1; i >= 0; i--) {
+    const e = fx[i]; e.life -= dt; if (e.step) e.step(dt);
+    if (e.life <= 0) {
+      scene.remove(e.mesh);
+      e.mesh.traverse(o => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } });
+      fx.splice(i,1);
+    }
+  }
+  const text = `Час: ${Math.ceil(playing ? time : ROUND)}   Бали: ${score}`;
+  if (text !== lastBoard) { lastBoard = text; board.draw([[text, 58]]); }
+}
+
+/* ---------- look: gyroscope + finger drag ---------- */
+let orient = null, yaw = 0, pitch = 0, needCenter = true, listening = false;
+const euler = new THREE.Euler(), zee = new THREE.Vector3(0,0,1), up = new THREE.Vector3(0,1,0);
+const q0 = new THREE.Quaternion(), q1 = new THREE.Quaternion(-Math.SQRT1_2,0,0,Math.SQRT1_2), qd = new THREE.Quaternion();
+const rad = THREE.MathUtils.degToRad;
+function deviceQuat(q) {
+  const screenAngle = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+  euler.set(rad(orient.beta), rad(orient.alpha), -rad(orient.gamma), 'YXZ');
+  q.setFromEuler(euler).multiply(q1).multiply(q0.setFromAxisAngle(zee, -rad(screenAngle)));
+}
+function look() {
+  if (orient) {
+    deviceQuat(qd);
+    if (needCenter) {
+      const f = new THREE.Vector3(0,0,-1).applyQuaternion(qd);
+      yaw = -Math.atan2(-f.x, -f.z); pitch = 0; needCenter = false;
+    }
+    camera.quaternion.setFromAxisAngle(up, yaw).multiply(qd);
+  } else camera.rotation.set(pitch, yaw, 0, 'YXZ');
+}
+function onOrient(e) { if (e.alpha !== null && e.beta !== null) orient = e; }
+async function enableGyro() {
+  if (listening) return;
+  try {
+    const D = window.DeviceOrientationEvent;
+    if (D && D.requestPermission && await D.requestPermission() !== 'granted') return;
+    addEventListener('deviceorientation', onOrient); listening = true;
+  } catch (e) {}
+}
+let drag = null;
+renderer.domElement.addEventListener('pointerdown', e => { drag = [e.clientX, e.clientY]; unlock(); });
+addEventListener('pointerup', () => drag = null);
+addEventListener('pointercancel', () => drag = null);
+addEventListener('pointermove', e => {
+  if (!drag) return;
+  yaw += (e.clientX-drag[0])*.004;
+  if (!orient) pitch = Math.max(-1.2, Math.min(1.2, pitch + (e.clientY-drag[1])*.004));
+  drag = [e.clientX, e.clientY];
+});
+let checking = false;
+function checkGyro() {
+  if (checking || orient) return;
+  checking = true;
+  setTimeout(() => {
+    checking = false;
+    if (orient) return;
+    const why = window.self !== window.top ? 'сторінка відкрита всередині Claude, тут датчики заблоковані. Відкрий файл за своїм HTTPS-посиланням.'
+      : !window.isSecureContext ? 'файл відкрито не через HTTPS.'
+      : 'браузер не передає дані датчика. Дозволь «Датчики руху» в налаштуваннях сайту або спробуй Chrome чи Safari.';
+    $('msg').textContent = 'Гіроскоп не працює: ' + why;
+  }, 2000);
+}
+function unlock() {
+  try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch (e) {}
+  enableGyro().then(checkGyro);
+}
+
+/* ---------- modes ---------- */
+let vr = false, wake = null;
+async function setVR(on) {
+  vr = on; document.body.classList.toggle('vr', on);
+  $('vr').setAttribute('aria-pressed', on); $('phone').setAttribute('aria-pressed', !on);
+  try {
+    if (on) {
+      await document.documentElement.requestFullscreen();
+      await screen.orientation.lock('landscape');
+    } else if (document.fullscreenElement) await document.exitFullscreen();
+  } catch (e) {}
+  try { if (on) wake = await navigator.wakeLock.request('screen'); else if (wake) { await wake.release(); wake = null; } } catch (e) {}
+  needCenter = true; resize();
+}
+$('vr').onclick = () => { unlock(); setVR(true); };
+$('phone').onclick = $('exit').onclick = () => { unlock(); setVR(false); };
+$('center').onclick = () => { unlock(); needCenter = true; if (!orient) yaw = pitch = 0; };
+function resize() {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth/innerHeight;
+  camera.fov = !vr && camera.aspect < 1 ? 85 : 75;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+if (!(window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission)) enableGyro();
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), .1);
+  look(); update(dt);
+  const w = innerWidth, h = innerHeight;
+  if (vr) {
+    camera.updateMatrixWorld();
+    stereo.aspect = .5; stereo.update(camera);
+    renderer.setScissorTest(true);
+    [stereo.cameraL, stereo.cameraR].forEach((cam, i) => {
+      renderer.setViewport(i*w/2, 0, w/2, h); renderer.setScissor(i*w/2, 0, w/2, h);
+      renderer.render(scene, cam);
+    });
+    renderer.setScissorTest(false);
+  } else {
+    renderer.setViewport(0,0,w,h); renderer.render(scene, camera);
+  }
+});
+</script>
+</body>
+</html>
