@@ -35,7 +35,7 @@ body.vr #exit{display:block}
 const $ = id => document.getElementById(id);
 if (!window.THREE) { $('msg').textContent = 'Не вдалося завантажити Three.js. Перевір інтернет і онови сторінку.'; throw new Error('no three'); }
 
-const ROUND = 60, LIFE = 5, DWELL = 1;
+const ROUND = 60, LIFE = 5, DWELL = 1, GRACE = .35;
 const renderer = new THREE.WebGLRenderer({antialias:true});
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 document.body.prepend(renderer.domElement);
@@ -207,6 +207,20 @@ function finish() {
   beep(520, 130, .8, 'triangle');
 }
 const ray = new THREE.Raycaster(), center = new THREE.Vector2();
+const toTarget = new THREE.Vector3();
+let away = 0;
+// aim assist: a target counts when the crosshair is near it, and the current one is "stickier"
+function aimed() {
+  let pick = null, bestGap = Infinity;
+  for (const t of targets) {
+    toTarget.copy(t.position).sub(camera.position);
+    const gap = ray.ray.direction.angleTo(toTarget) - Math.atan(t.geometry.parameters.radius / toTarget.length());
+    const margin = THREE.MathUtils.degToRad(t === gazed ? 4.5 : 2.5);
+    const rank = t === gazed ? gap - margin : gap;
+    if (gap < margin && rank < bestGap) { pick = t; bestGap = rank; }
+  }
+  return pick;
+}
 function update(dt) {
   if (playing) {
     time -= dt; nextSpawn -= dt;
@@ -222,14 +236,16 @@ function update(dt) {
   scene.updateMatrixWorld();
   ray.setFromCamera(center, camera);
   const ready = startBtn.visible && !(startBtn.userData.cooldown > 0);
-  const hit = ray.intersectObjects(ready ? [startBtn] : targets)[0];
-  const obj = hit ? hit.object : null;
-  if (obj !== gazed) { gazed = obj; dwell = 0; }
-  if (gazed) {
+  const obj = ready ? (ray.intersectObject(startBtn).length ? startBtn : null) : aimed();
+  if (gazed && !(gazed === startBtn ? ready : targets.includes(gazed))) { gazed = null; dwell = 0; }
+  if (obj && obj !== gazed) { gazed = obj; dwell = 0; }
+  if (obj) away = 0;
+  else if (gazed && (away += dt) > GRACE) { gazed = null; dwell = 0; }
+  if (gazed && obj) {
     dwell += dt;
     if (dwell >= DWELL) {
-      fire(hit.point);
-      if (gazed.userData.kind === 'start') start();
+      fire(gazed.position.clone());
+      if (gazed === startBtn) start();
       else { score += gazed.userData.pts; hits++; burst(gazed.position); remove(gazed); beep(180, 50, .4, 'square'); }
       gazed = null; dwell = 0;
     }
@@ -258,14 +274,19 @@ function deviceQuat(q) {
   euler.set(rad(orient.beta), rad(orient.alpha), -rad(orient.gamma), 'YXZ');
   q.setFromEuler(euler).multiply(q1).multiply(q0.setFromAxisAngle(zee, -rad(screenAngle)));
 }
-function look() {
+const goal = new THREE.Quaternion();
+function look(dt) {
   if (orient) {
     deviceQuat(qd);
+    const snap = needCenter;
     if (needCenter) {
       const f = new THREE.Vector3(0,0,-1).applyQuaternion(qd);
       yaw = -Math.atan2(-f.x, -f.z); pitch = 0; needCenter = false;
     }
-    camera.quaternion.setFromAxisAngle(up, yaw).multiply(qd);
+    goal.setFromAxisAngle(up, yaw).multiply(qd);
+    const speed = 6 + Math.min(camera.quaternion.angleTo(goal) / rad(5), 1) * 30;
+    if (snap) camera.quaternion.copy(goal);
+    else camera.quaternion.slerp(goal, 1 - Math.exp(-speed * dt));
   } else camera.rotation.set(pitch, yaw, 0, 'YXZ');
 }
 function onOrient(e) { if (e.alpha !== null && e.beta !== null) orient = e; }
@@ -332,7 +353,7 @@ addEventListener('resize', resize); resize();
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), .1);
-  look(); update(dt);
+  look(dt); update(dt);
   const w = innerWidth, h = innerHeight;
   if (vr) {
     camera.updateMatrixWorld();
