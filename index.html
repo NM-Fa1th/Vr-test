@@ -20,16 +20,17 @@ button{font:600 15px system-ui;padding:10px 14px;border-radius:8px;border:1px so
 button[aria-pressed=true]{background:var(--red);border-color:var(--red)}
 #msg{position:fixed;left:8px;right:8px;top:8px;text-align:center;font-size:13px;text-shadow:0 1px 3px #000;pointer-events:none}
 #exit{position:fixed;top:6px;left:6px;display:none;opacity:.6;padding:6px 10px}
-body.vr #bar,body.vr #msg{display:none}
+body.vr #bar,body.vr #msg,body.vr #awake{display:none!important}
 body.vr #exit{display:block}
 </style>
-<div id="msg">v5 · Щоб почати, наведи приціл униз на «СТАРТ». Якщо камера не рухається, торкнися екрана. Роздивлятися можна пальцем або поворотом телефона.</div>
+<div id="msg">v6 · Щоб почати, наведи приціл униз на «СТАРТ». Якщо камера не рухається, торкнися екрана. Роздивлятися можна пальцем або поворотом телефона.</div>
 <div id="bar">
   <button id="phone" aria-pressed="true">Телефон</button>
   <button id="vr" aria-pressed="false">VR бокс</button>
   <button id="center">Центрувати</button>
 </div>
 <button id="exit">✕</button>
+<div id="awake" style="position:fixed;left:0;right:0;bottom:66px;text-align:center;font-size:12px;opacity:.8;pointer-events:none"></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
@@ -328,10 +329,15 @@ function unlock() {
 
 /* ---------- modes ---------- */
 let vr = false, wake = null;
+function awakeStatus(text) { $('awake').textContent = 'Екран: ' + text; }
 async function keepAwake() {
+  if (document.visibilityState !== 'visible' || (wake && !wake.released)) return;
+  if (!navigator.wakeLock) return awakeStatus('браузер не вміє утримувати');
   try {
-    if (document.visibilityState === 'visible' && (!wake || wake.released)) wake = await navigator.wakeLock.request('screen');
-  } catch (e) {}
+    wake = await navigator.wakeLock.request('screen');
+    awakeStatus('утримується ✓');
+    wake.addEventListener('release', () => awakeStatus('відпущено'));
+  } catch (e) { awakeStatus('відмовлено (' + e.name + ')'); }
 }
 document.addEventListener('visibilitychange', keepAwake);
 addEventListener('pointerdown', keepAwake);
