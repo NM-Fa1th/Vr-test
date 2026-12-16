@@ -23,7 +23,7 @@ button[aria-pressed=true]{background:var(--red);border-color:var(--red)}
 body.vr #bar,body.vr #msg{display:none}
 body.vr #exit{display:block}
 </style>
-<div id="msg">Затримай погляд на «СТАРТ» 1 секунду. Роздивлятися можна пальцем або поворотом телефона.</div>
+<div id="msg">Щоб почати, наведи приціл униз на «СТАРТ». Якщо камера не рухається, торкнися екрана. Роздивлятися можна пальцем або поворотом телефона.</div>
 <div id="bar">
   <button id="phone" aria-pressed="true">Телефон</button>
   <button id="vr" aria-pressed="false">VR бокс</button>
@@ -123,7 +123,7 @@ function panel(w, h, pw, ph, x, y, z) {
   return m;
 }
 const board = panel(4, .8, 640, 128, 0, 3.75, -11.6);
-const startBtn = panel(2.4, 1, 480, 200, 0, 1.7, 0);
+const startBtn = panel(2.4, 1, 480, 200, 0, .55, 0);
 startBtn.userData.kind = 'start';
 startBtn.draw([['СТАРТ', 86], ['дивись 1 секунду', 34]]);
 
@@ -249,7 +249,7 @@ function update(dt) {
 }
 
 /* ---------- look: gyroscope + finger drag ---------- */
-let orient = null, yaw = 0, pitch = 0, needCenter = true, listening = false;
+let orient = null, yaw = 0, pitch = 0, needCenter = true;
 const euler = new THREE.Euler(), zee = new THREE.Vector3(0,0,1), up = new THREE.Vector3(0,1,0);
 const q0 = new THREE.Quaternion(), q1 = new THREE.Quaternion(-Math.SQRT1_2,0,0,Math.SQRT1_2), qd = new THREE.Quaternion();
 const rad = THREE.MathUtils.degToRad;
@@ -269,12 +269,11 @@ function look() {
   } else camera.rotation.set(pitch, yaw, 0, 'YXZ');
 }
 function onOrient(e) { if (e.alpha !== null && e.beta !== null) orient = e; }
+addEventListener('deviceorientation', onOrient);
 async function enableGyro() {
-  if (listening) return;
   try {
     const D = window.DeviceOrientationEvent;
-    if (D && D.requestPermission && await D.requestPermission() !== 'granted') return;
-    addEventListener('deviceorientation', onOrient); listening = true;
+    if (!orient && D && D.requestPermission) await D.requestPermission();
   } catch (e) {}
 }
 let drag = null;
@@ -329,7 +328,6 @@ function resize() {
   camera.updateProjectionMatrix();
 }
 addEventListener('resize', resize); resize();
-if (!(window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission)) enableGyro();
 
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
