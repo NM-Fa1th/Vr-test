@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<title>Снайперський полігон</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#fff;font-family:system-ui,sans-serif}
+canvas{display:block;touch-action:none}
+#bar{position:fixed;left:6px;right:6px;bottom:10px;display:flex;gap:6px;justify-content:center;flex-wrap:wrap}
+button{font:600 14px system-ui;padding:10px 12px;border-radius:8px;border:1px solid #fff;background:rgba(0,0,0,.65);color:#fff}
+#fire{background:#c0392b;font-size:18px;padding:12px 28px}
+#msg{position:fixed;left:8px;right:8px;top:6px;text-align:center;font-size:12px;text-shadow:0 1px 3px #000;pointer-events:none}
+#exit{position:fixed;top:6px;left:6px;display:none;opacity:.6;padding:6px 10px}
+body.vr #bar,body.vr #msg{display:none}
+body.vr #exit{display:block}
+</style>
+</head>
+<body>
+<div id="msg">Полігон v1 · Наведи приціл і тисни «Вогонь». Крути телефон або веди пальцем.</div>
+<div id="bar">
+  <button id="fire">Вогонь</button>
+  <button id="zoom">Приціл ×6</button>
+  <button id="real">Балістика: ігрова</button>
+  <button id="vr">VR бокс</button>
+  <button id="center">Центрувати</button>
+</div>
+<button id="exit">✕</button>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+addEventListener('error', e => { $('msg').textContent = 'Помилка: ' + e.message + ' (рядок ' + e.lineno + ')'; });
+
+const EYE = 1.5, G = 9.81, SHOTS = 10, ZERO = 25, HOLD = 1.5, RELOAD = 1.8;
+// v0 m/s, drag k, wind multiplier. "game" exaggerates drop and drift so they matter at 25-100 m
+const AMMO = { game: {v0:220, k:.0025, wm:2.5}, real: {v0:800, k:.0008, wm:1} };
+let mode = 'game';
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9fc8ee);
+scene.fog = new THREE.Fog(0x9fc8ee, 90, 350);
+const camera = new THREE.PerspectiveCamera(75, 1, .1, 600);
+camera.position.set(0, EYE, 0);
+scene.add(camera);
+const stereo = new THREE.StereoCamera();
+stereo.eyeSep = .064;
+
+/* ---------- field ---------- */
+function canvasTex(w, h, draw) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d'); draw(g, w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.userData = {g, w, h};
+  return t;
+}
+const basic = o => new THREE.MeshBasicMaterial(o);
+const lam = o => new THREE.MeshLambertMaterial(o);
+function add(geo, mat, x, y, z) { const m = new THREE.Mesh(geo, mat); m.position.set(x,y,z); scene.add(m); return m; }
+
+const grass = canvasTex(256, 256, (g, w, h) => {
+  g.fillStyle = '#5d8a3c'; g.fillRect(0,0,w,h);
+  for (let i = 0; i < 2500; i++) { g.fillStyle = ['#6f9c46','#4f7a33','#7da652'][i%3]; g.fillRect(Math.random()*w, Math.random()*h, 2, 4); }
+});
+grass.wrapS = grass.wrapT = THREE.RepeatWrapping; grass.repeat.set(80, 80);
+add(new THREE.PlaneGeometry(400,400), lam({map:grass}), 0,0,-150).rotation.x = -Math.PI/2;
+add(new THREE.BoxGeometry(90,3,4), lam({color:0x8a6b45}), 0,1,-118);
+for (let i = 0; i < 70; i++) {
+  const x = (i%2 ? 1 : -1) * (24 + Math.random()*40), z = -Math.random()*170, h = 4 + Math.random()*5;
+  add(new THREE.ConeGeometry(h*.28, h, 8), lam({color:0x2f5d34}), x, h/2 + .5, z);
+}
+scene.add(new THREE.HemisphereLight(0xffffff, 0x4a5a30, .95));
+const sun = new THREE.DirectionalLight(0xfff0d0, .35); sun.position.set(3,8,5); scene.add(sun);
+
+/* ---------- targets and flags ---------- */
+const face = canvasTex(256, 256, g => {
+  [[126,'#f4f4f4'],[100,'#111'],[74,'#2b6cb0'],[50,'#d0342c'],[24,'#f2c230']].forEach(([r,c]) => {
+    g.fillStyle = c; g.beginPath(); g.arc(128,128,r,0,7); g.fill();
+  });
+});
+const wood = lam({color:0x6b4a2b});
+const targets = [[25,-3.5,.3,1], [50,.5,.45,2], [100,8,.6,4]].map(([d, x, r, mult]) => {
+  const t = add(new THREE.CircleGeometry(r, 48), basic({map:face, transparent:true, fog:false}), x, EYE, -d);
+  add(new THREE.BoxGeometry(.08, EYE, .06), wood, x, EYE/2, -d-.06);
+  const sign = canvasTex(256, 128, g => {
+    g.fillStyle = '#fff'; g.fillRect(0,0,256,128); g.fillStyle = '#111'; g.font = 'bold 76px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(d+' м', 128, 68);
+  });
+  add(new THREE.PlaneGeometry(.9, .45), basic({map:sign, fog:false}), x, .35, -d+.02);
+  return {mesh:t, d, x, r, mult, holes:[]};
+});
+const flags = targets.map(t => {
+  const x = t.x - t.r - 1.3;
+  add(new THREE.CylinderGeometry(.04,.04,3.2,8), lam({color:0xdddddd}), x, 1.6, -t.d);
+  const geo = new THREE.PlaneGeometry(1.3, .6, 16, 4); geo.translate(.65, -.3, 0);
+  const cloth = add(geo, basic({color:0xff5a1f, side:THREE.DoubleSide, fog:false}), x, 3.2, -t.d);
+  cloth.userData.base = Float32Array.from(geo.attributes.position.array);
+  return cloth;
+});
+
+/* ---------- wind ---------- */
+const wind = new THREE.Vector3(), windGoal = new THREE.Vector3();
+function newWind() {
+  const speed = .5 + Math.random()*6.5, a = (Math.random() < .5 ? 0 : Math.PI) + (Math.random()-.5)*1.2;
+  windGoal.set(Math.cos(a)*speed, 0, Math.sin(a)*speed);
+}
+function waveFlags(time) {
+  const speed = wind.length(), strength = Math.min(speed/7, 1);
+  for (const f of flags) {
+    const p = f.geometry.attributes.position, base = f.userData.base;
+    const droop = (1 - strength) * 1.35;
+    for (let i = 0; i < p.count; i++) {
+      const u = base[i*3], v = base[i*3+1];
+      const wave = Math.sin(u*7 - time*(4 + speed*1.6)) * .09 * u;
+      p.setXYZ(i, u*Math.cos(droop) + v*Math.sin(droop)*.3, v - u*Math.sin(droop), wave);
+    }
+    p.needsUpdate = true;
+    f.rotation.y = Math.atan2(-wind.z, wind.x);
+  }
+}
+
+/* ---------- ballistics ---------- */
+const rel = new THREE.Vector3();
+function step(pos, vel, dt, w, k) {
+  rel.copy(vel).sub(w);
+  const drag = k * rel.length();
+  vel.addScaledVector(rel, -drag*dt);
+  vel.y -= G*dt;
+  pos.addScaledVector(vel, dt);
+}
+// barrel elevation so that with no wind the bullet crosses the sight line at ZERO metres
+function zeroAngle(a) {
+  const p = new THREE.Vector3(), v = new THREE.Vector3(0,0,-a.v0), calm = new THREE.Vector3();
+  while (p.z > -ZERO) step(p, v, .0005, calm, a.k);
+  return Math.atan(-p.y / ZERO);
+}
+
+/* ---------- scope: magnified picture on a lens in the middle of the view ---------- */
+const R = 2.6, DIST = 10;
+let zoom = 6;
+const rt = new THREE.WebGLRenderTarget(768, 768);
+const scopeCam = new THREE.PerspectiveCamera(5, 1, 1, 600);
+const scope = new THREE.Group(); scope.position.z = -DIST; camera.add(scope);
+function overlay(geo, mat, order, y = 0) {
+  mat.depthTest = false; mat.depthWrite = false; mat.transparent = true; mat.fog = false;
+  const m = new THREE.Mesh(geo, mat); m.renderOrder = order; m.position.y = y; scope.add(m); return m;
+}
+overlay(new THREE.CircleGeometry(R, 64), basic({map:rt.texture}), 10);
+const cross = canvasTex(512, 512, g => {
+  g.strokeStyle = '#000'; g.lineWidth = 14; g.beginPath(); g.arc(256,256,249,0,7); g.stroke();
+  g.lineWidth = 2; g.beginPath();
+  g.moveTo(0,256); g.lineTo(240,256); g.moveTo(272,256); g.lineTo(512,256);
+  g.moveTo(256,0); g.lineTo(256,240); g.moveTo(256,272); g.lineTo(256,512);
+  for (let i = 1; i <= 6; i++) for (const s of [-1,1]) {
+    const o = 256 + s*i*32; g.moveTo(o,249); g.lineTo(o,263); g.moveTo(249,o); g.lineTo(263,o);
+  }
+  g.stroke(); g.fillStyle = '#e00'; g.beginPath(); g.arc(256,256,3,0,7); g.fill();
+});
+overlay(new THREE.PlaneGeometry(R*2, R*2), basic({map:cross}), 11);
+const arc = overlay(new THREE.BufferGeometry(), basic({color:0xff3322}), 12);
+let arcN = 0;
+function setArc(p) {
+  const n = Math.round(p*40); if (n === arcN) return; arcN = n;
+  arc.geometry.dispose();
+  arc.geometry = n ? new THREE.RingGeometry(.3, .42, 40, 1, Math.PI/2, -Math.PI*2*n/40) : new THREE.BufferGeometry();
+}
+const hudTex = canvasTex(768, 192, () => {});
+hudTex.minFilter = THREE.LinearFilter;
+overlay(new THREE.PlaneGeometry(7, 1.75), basic({map:hudTex}), 13, -R - 1.15);
+function hud(lines) {
+  const {g, w, h} = hudTex.userData;
+  g.clearRect(0,0,w,h); g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(0,0,w,h);
+  g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  lines.forEach((s, i) => { g.font = 'bold 42px system-ui,sans-serif'; g.fillText(s, w/2, h*(i+.5)/lines.length, w-20); });
+  hudTex.needsUpdate = true;
+}
+
+/* ---------- shooting ---------- */
+let shots = SHOTS, score = 0, best = 0, reload = 0, restart = 0, bullet = null, note = 'Пристріляно на 25 м', lastHud = '';
+try { best = +localStorage.getItem('range-best') || 0; } catch (e) {}
+const forward = new THREE.Vector3(), up = new THREE.Vector3(0,1,0);
+let audio;
+function sound(dur, freq, vol) {
+  if (!audio) return;
+  const n = audio.sampleRate*dur, b = audio.createBuffer(1, n, audio.sampleRate), d = b.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = (Math.random()*2-1) * Math.pow(1-i/n, 3);
+  const s = audio.createBufferSource(), f = audio.createBiquadFilter(), g = audio.createGain();
+  s.buffer = b; f.type = 'lowpass'; f.frequency.value = freq; g.gain.value = vol;
+  s.connect(f).connect(g).connect(audio.destination); s.start();
+}
+function shoot() {
+  if (bullet || reload > 0 || shots <= 0) return;
+  const a = AMMO[mode];
+  camera.getWorldDirection(forward);
+  // the target closest to the aim is the one the miss report refers to
+  let aim = targets[0], gap = Infinity;
+  for (const t of targets) {
+    const g = forward.angleTo(t.mesh.position.clone().sub(camera.position));
+    if (g < gap) { gap = g; aim = t; }
+  }
+  const right = new THREE.Vector3().crossVectors(forward, up).normalize();
+  const dir = forward.clone().applyAxisAngle(right, zeroAngle(a));
+  const mesh = add(new THREE.SphereGeometry(.035, 8, 6), basic({color:0xffee66, fog:false}), 0, EYE, 0);
+  bullet = {pos:camera.position.clone(), vel:dir.multiplyScalar(a.v0), a, aim, mesh, report:'', age:0};
+  shots--; reload = RELOAD;
+  sound(.35, 1800, .5);
+}
+function finishShot(text, pts) {
+  score += pts; note = text;
+  scene.remove(bullet.mesh); bullet = null;
+  if (shots === 0) {
+    best = Math.max(best, score);
+    try { localStorage.setItem('range-best', best); } catch (e) {}
+    note = `Кінець! Балів: ${score}, рекорд: ${best}`; restart = 6;
+  }
+}
+const prev = new THREE.Vector3(), at = new THREE.Vector3();
+const cm = v => Math.round(Math.abs(v)*100);
+const offset = (dx, dy) => `${dy >= 0 ? 'вище' : 'нижче'} ${cm(dy)} см, ${dx >= 0 ? 'правіше' : 'лівіше'} ${cm(dx)} см`;
+function fly(dt) {
+  const b = bullet, w = wind.clone().multiplyScalar(b.a.wm);
+  b.age += dt;
+  for (let left = dt; left > 0; left -= .002) {
+    prev.copy(b.pos);
+    step(b.pos, b.vel, Math.min(.002, left), w, b.a.k);
+    for (const t of targets) {
+      if (!(prev.z > -t.d && b.pos.z <= -t.d)) continue;
+      at.lerpVectors(prev, b.pos, (-t.d - prev.z) / (b.pos.z - prev.z));
+      const dx = at.x - t.x, dy = at.y - EYE, miss = Math.hypot(dx, dy);
+      if (miss <= t.r) {
+        const ring = miss/t.r, base = ring < .19 ? 10 : ring < .39 ? 8 : ring < .58 ? 6 : ring < .78 ? 4 : 2;
+        const hole = add(new THREE.CircleGeometry(.03, 10), basic({color:0x00ff66, fog:false}), at.x, at.y, -t.d+.01);
+        t.holes.push(hole);
+        sound(.15, 5000, .3);
+        return finishShot(`Влучив ${t.d} м: +${base*t.mult} (${offset(dx, dy)})`, base*t.mult);
+      }
+      if (t === b.aim) b.report = `Мимо ${t.d} м: ${offset(dx, dy)}`;
+    }
+    if (b.pos.y <= 0 || b.pos.z < -116 || b.age > 4) return finishShot(b.report || 'Мимо: куля не долетіла', 0);
+  }
+  b.mesh.position.copy(b.pos);
+}
+function reset() {
+  shots = SHOTS; score = 0; note = 'Нова серія';
+  for (const t of targets) { t.holes.forEach(h => scene.remove(h)); t.holes = []; }
+  newWind();
+}
+
+/* ---------- look: gyroscope + finger drag ---------- */
+let orient = null, yaw = 0, pitch = 0, needCenter = true;
+const euler = new THREE.Euler(), zee = new THREE.Vector3(0,0,1);
+const q0 = new THREE.Quaternion(), q1 = new THREE.Quaternion(-Math.SQRT1_2,0,0,Math.SQRT1_2), qd = new THREE.Quaternion(), goal = new THREE.Quaternion(), before = new THREE.Quaternion();
+const rad = THREE.MathUtils.degToRad;
+function look(dt) {
+  if (!orient) return camera.rotation.set(pitch, yaw, 0, 'YXZ');
+  const screenAngle = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+  euler.set(rad(orient.beta), rad(orient.alpha), -rad(orient.gamma), 'YXZ');
+  qd.setFromEuler(euler).multiply(q1).multiply(q0.setFromAxisAngle(zee, -rad(screenAngle)));
+  const snap = needCenter;
+  if (needCenter) {
+    const f = new THREE.Vector3(0,0,-1).applyQuaternion(qd);
+    yaw = -Math.atan2(-f.x, -f.z); needCenter = false;
+  }
+  goal.setFromAxisAngle(up, yaw).multiply(qd);
+  // heavy smoothing for tiny jitter, light for real turns
+  const speed = 4 + Math.min(camera.quaternion.angleTo(goal) / rad(3), 1) * 30;
+  if (snap) camera.quaternion.copy(goal); else camera.quaternion.slerp(goal, 1 - Math.exp(-speed*dt));
+}
+addEventListener('deviceorientation', e => { if (e.alpha !== null && e.beta !== null) orient = e; });
+let wake = null;
+async function keepAwake() {
+  try { if (navigator.wakeLock && document.visibilityState === 'visible' && (!wake || wake.released)) wake = await navigator.wakeLock.request('screen'); } catch (e) {}
+}
+document.addEventListener('visibilitychange', keepAwake);
+async function unlock() {
+  try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch (e) {}
+  keepAwake();
+  try { const D = window.DeviceOrientationEvent; if (!orient && D && D.requestPermission) await D.requestPermission(); } catch (e) {}
+}
+let drag = null;
+renderer.domElement.addEventListener('pointerdown', e => { drag = [e.clientX, e.clientY]; unlock(); if (vr) shoot(); });
+addEventListener('pointerup', () => drag = null);
+addEventListener('pointercancel', () => drag = null);
+addEventListener('pointermove', e => {
+  if (!drag || vr) return;
+  const k = .006/zoom;
+  yaw += (e.clientX-drag[0])*k;
+  if (!orient) pitch = Math.max(-.5, Math.min(.5, pitch + (e.clientY-drag[1])*k));
+  drag = [e.clientX, e.clientY];
+});
+
+/* ---------- controls and modes ---------- */
+let vr = false, hold = 0, padDown = false;
+async function setVR(on) {
+  vr = on; document.body.classList.toggle('vr', on); hold = 0;
+  try {
+    if (on) { await document.documentElement.requestFullscreen(); await screen.orientation.lock('landscape'); }
+    else if (document.fullscreenElement) await document.exitFullscreen();
+  } catch (e) {}
+  needCenter = true; resize();
+}
+$('fire').onclick = () => { unlock(); shoot(); };
+$('zoom').onclick = () => { zoom = zoom === 6 ? 10 : zoom === 10 ? 3 : 6; $('zoom').textContent = 'Приціл ×' + zoom; };
+$('real').onclick = () => { mode = mode === 'game' ? 'real' : 'game'; $('real').textContent = 'Балістика: ' + (mode === 'game' ? 'ігрова' : 'реальна'); reset(); };
+$('vr').onclick = () => { unlock(); setVR(true); };
+$('exit').onclick = () => setVR(false);
+$('center').onclick = () => { unlock(); needCenter = true; if (!orient) yaw = pitch = 0; };
+addEventListener('keydown', e => { if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); shoot(); } });
+function resize() {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth/innerHeight;
+  camera.fov = !vr && camera.aspect < 1 ? 85 : 75;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+newWind(); wind.copy(windGoal);
+
+/* ---------- loop ---------- */
+const clock = new THREE.Clock();
+let time = 0, gust = 9;
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), .05);
+  time += dt;
+  before.copy(camera.quaternion);
+  look(dt);
+  if ((gust -= dt) <= 0 && !bullet) { newWind(); gust = 10 + Math.random()*8; }
+  wind.lerp(windGoal, Math.min(1, dt*.7));
+  waveFlags(time);
+  if (reload > 0) reload -= dt;
+  if (bullet) fly(dt);
+  if (restart > 0 && (restart -= dt) <= 0) reset();
+
+  const pad = [...(navigator.getGamepads ? navigator.getGamepads() : [])].some(p => p && p.buttons.some(b => b.pressed));
+  if (pad && !padDown) shoot();
+  padDown = pad;
+
+  // VR without buttons: keep the aim slow over the firing sector and the rifle fires itself
+  camera.getWorldDirection(forward);
+  const slow = before.angleTo(camera.quaternion)/Math.max(dt, .001) < rad(2.5);
+  const inSector = Math.abs(forward.y) < .12 && forward.z < -.82;
+  if (vr && slow && inSector && !bullet && reload <= 0 && shots > 0) {
+    if ((hold += dt) >= HOLD) { shoot(); hold = 0; }
+  } else hold = 0;
+  setArc(hold/HOLD);
+
+  const side = Math.abs(wind.x) < .2 ? '' : wind.x > 0 ? '→ праворуч' : '← ліворуч';
+  const lines = [`Вітер ${wind.length().toFixed(1)} м/с ${side}`, `Набої: ${shots}   Бали: ${score}`, note];
+  if (lines.join() !== lastHud) { lastHud = lines.join(); hud(lines); }
+
+  // picture for the scope
+  camera.updateMatrixWorld();
+  scopeCam.position.copy(camera.position); scopeCam.quaternion.copy(camera.quaternion);
+  scopeCam.fov = 2*THREE.MathUtils.radToDeg(Math.atan(R/DIST/zoom));
+  scopeCam.updateProjectionMatrix();
+  scope.visible = false;
+  renderer.setRenderTarget(rt); renderer.render(scene, scopeCam); renderer.setRenderTarget(null);
+  scope.visible = true;
+
+  const w = innerWidth, h = innerHeight;
+  if (vr) {
+    stereo.aspect = .5; stereo.update(camera);
+    renderer.setScissorTest(true);
+    [stereo.cameraL, stereo.cameraR].forEach((cam, i) => {
+      renderer.setViewport(i*w/2, 0, w/2, h); renderer.setScissor(i*w/2, 0, w/2, h);
+      renderer.render(scene, cam);
+    });
+    renderer.setScissorTest(false);
+  } else {
+    renderer.setViewport(0,0,w,h); renderer.render(scene, camera);
+  }
+});
+</script>
+</body>
+</html>
