@@ -23,7 +23,7 @@ button[aria-pressed=true]{background:var(--red);border-color:var(--red)}
 body.vr #bar,body.vr #msg,body.vr #awake{display:none!important}
 body.vr #exit{display:block}
 </style>
-<div id="msg">v6 · Щоб почати, наведи приціл униз на «СТАРТ». Якщо камера не рухається, торкнися екрана. Роздивлятися можна пальцем або поворотом телефона.</div>
+<div id="msg">v7 · Щоб почати, наведи приціл униз на «СТАРТ». Якщо камера не рухається, торкнися екрана. Роздивлятися можна пальцем або поворотом телефона.</div>
 <div id="bar">
   <button id="phone" aria-pressed="true">Телефон</button>
   <button id="vr" aria-pressed="false">VR бокс</button>
@@ -209,19 +209,11 @@ function finish() {
   beep(520, 130, .8, 'triangle');
 }
 const ray = new THREE.Raycaster(), center = new THREE.Vector2();
-const toTarget = new THREE.Vector3();
 let away = 0;
-// aim assist: a target counts when the crosshair is near it, and the current one is "stickier"
+// no aim assist: the laser ray itself has to land on the target disc
 function aimed() {
-  let pick = null, bestGap = Infinity;
-  for (const t of targets) {
-    toTarget.copy(t.position).sub(camera.position);
-    const gap = ray.ray.direction.angleTo(toTarget) - Math.atan(t.geometry.parameters.radius / toTarget.length());
-    const margin = THREE.MathUtils.degToRad(t === gazed ? 4.5 : 2.5);
-    const rank = t === gazed ? gap - margin : gap;
-    if (gap < margin && rank < bestGap) { pick = t; bestGap = rank; }
-  }
-  return pick;
+  const hit = ray.intersectObjects(targets, false)[0];
+  return hit ? hit.object : null;
 }
 function update(dt) {
   if (playing) {
