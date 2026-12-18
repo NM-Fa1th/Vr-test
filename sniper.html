@@ -17,7 +17,7 @@ body.vr #exit{display:block}
 </style>
 </head>
 <body>
-<div id="msg">Полігон v1 · Наведи приціл і тисни «Вогонь». Крути телефон або веди пальцем.</div>
+<div id="msg">Полігон v2 · Наведи приціл і тисни «Вогонь». Крути телефон або веди пальцем.</div>
 <div id="bar">
   <button id="fire">Вогонь</button>
   <button id="zoom">Приціл ×6</button>
@@ -33,7 +33,9 @@ addEventListener('error', e => { $('msg').textContent = 'Помилка: ' + e.m
 
 const EYE = 1.5, G = 9.81, SHOTS = 10, ZERO = 25, HOLD = 1.5, RELOAD = 1.8;
 // v0 m/s, drag k, wind multiplier. "game" exaggerates drop and drift so they matter at 25-100 m
-const AMMO = { game: {v0:220, k:.0025, wm:2.5}, real: {v0:800, k:.0008, wm:1} };
+const AMMO = { game: {v0:220, k:.0025, wm:2.5, sd:.0011}, real: {v0:800, k:.0008, wm:1, sd:.0002} };
+let sway = 0;
+function gauss() { return (Math.random()+Math.random()+Math.random()+Math.random()-2) * 1.73; }
 let mode = 'game';
 
 const renderer = new THREE.WebGLRenderer({antialias:true});
@@ -200,7 +202,9 @@ function shoot() {
     if (g < gap) { gap = g; aim = t; }
   }
   const right = new THREE.Vector3().crossVectors(forward, up).normalize();
-  const dir = forward.clone().applyAxisAngle(right, zeroAngle(a));
+  // spread = rifle/ammo dispersion + the shooter's breathing sway (grows when you move the aim fast)
+  const s = a.sd * (1 + sway*4);
+  const dir = forward.clone().applyAxisAngle(right, zeroAngle(a) + gauss()*s).applyAxisAngle(up, gauss()*s);
   const mesh = add(new THREE.SphereGeometry(.035, 8, 6), basic({color:0xffee66, fog:false}), 0, EYE, 0);
   bullet = {pos:camera.position.clone(), vel:dir.multiplyScalar(a.v0), a, aim, mesh, report:'', age:0};
   shots--; reload = RELOAD;
@@ -337,7 +341,9 @@ renderer.setAnimationLoop(() => {
 
   // VR without buttons: keep the aim slow over the firing sector and the rifle fires itself
   camera.getWorldDirection(forward);
-  const slow = before.angleTo(camera.quaternion)/Math.max(dt, .001) < rad(2.5);
+  const turn = before.angleTo(camera.quaternion)/Math.max(dt, .001);
+  sway += (Math.min(turn/rad(10), 1) - sway) * Math.min(1, dt*3);
+  const slow = turn < rad(2.5);
   const inSector = Math.abs(forward.y) < .12 && forward.z < -.82;
   if (vr && slow && inSector && !bullet && reload <= 0 && shots > 0) {
     if ((hold += dt) >= HOLD) { shoot(); hold = 0; }
