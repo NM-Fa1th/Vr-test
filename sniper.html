@@ -18,7 +18,7 @@ body.vr #exit{display:block}
 </style>
 </head>
 <body>
-<div id="msg">Полігон v6 · Наведи приціл і тисни «Вогонь». Крути телефон або веди пальцем.</div>
+<div id="msg">Полігон v7 · Наведи приціл і тисни «Вогонь». Крути телефон або веди пальцем.</div>
 <div id="bar">
   <button id="fire">Вогонь</button>
   <button id="breath">Затримка дихання</button>
@@ -219,16 +219,42 @@ const cross = canvasTex(512, 512, g => {
   g.stroke(); g.fillStyle = '#e00'; g.beginPath(); g.arc(256,256,3,0,7); g.fill();
 });
 const crossMesh = overlay(new THREE.PlaneGeometry(R*2, R*2), basic({map:cross}), 11);
-// AK-74 open sights: U-notch rear sight, front post inside a hood. 1 unit = half the view height.
+// AK-74 open sights. The eye focuses on the target and the front post, so the rear sight is a big soft
+// dark smudge close to the eye, while the front post inside its hood is almost sharp. 1 unit = half the view height.
 const iron = new THREE.Group(); iron.position.z = -1; iron.visible = false; camera.add(iron);
-function ironPart(geo, x, y) {
-  const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({color:0x101010, depthTest:false, depthWrite:false, fog:false}));
-  m.position.set(x, y, 0); m.renderOrder = 9; iron.add(m);
+function softTex(w, h, draw, blur) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  g.shadowColor = 'rgba(8,8,6,.95)'; g.shadowBlur = blur; g.shadowOffsetX = 4000;   // only the blurred shadow lands on the canvas
+  g.translate(-4000, 0); draw(g);
+  return new THREE.CanvasTexture(c);
 }
-ironPart(new THREE.PlaneGeometry(8, 1.2), -4.075, -.6);      // rear sight, left of the notch
-ironPart(new THREE.PlaneGeometry(8, 1.2), 4.075, -.6);       // rear sight, right of the notch
-ironPart(new THREE.PlaneGeometry(.035, 1), 0, -.5);          // front post, its tip is the aiming point
-ironPart(new THREE.RingGeometry(.2, .225, 48), 0, 0);        // front sight hood
+function ironPlane(tex, w, h, x, y, order) {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({map:tex, transparent:true, depthTest:false, depthWrite:false, fog:false}));
+  m.position.set(x, y, 0); m.renderOrder = order; iron.add(m);
+}
+{ // rear sight leaf with a U notch: plane 2.6 x 1.3 units, y from +.15 to -1.15
+  const K = 394, X = x => (x+1.3)*K, Y = y => (.15-y)*K;
+  const t = softTex(1024, 512, g => {
+    for (let i = 0; i < 2; i++) {
+      g.fillStyle = '#0c0c0a'; g.beginPath();
+      g.moveTo(X(-1), Y(-1.2)); g.lineTo(X(-1), Y(-.1)); g.lineTo(X(-.9), Y(0)); g.lineTo(X(-.085), Y(0));
+      g.lineTo(X(-.085), Y(-.1)); g.arc(X(0), Y(-.1), .085*K, Math.PI, 0, true);
+      g.lineTo(X(.085), Y(0)); g.lineTo(X(.9), Y(0)); g.lineTo(X(1), Y(-.1)); g.lineTo(X(1), Y(-1.2)); g.closePath(); g.fill();
+    }
+  }, 34);
+  ironPlane(t, 2.6, 1.3, 0, -.5, 9);
+}
+{ // front post (tapered, tip at the aiming point) inside a hood ring: plane 1 x 1, y from +.25 to -.75
+  const K = 512, X = x => (x+.5)*K, Y = y => (.25-y)*K;
+  const t = softTex(512, 512, g => {
+    g.fillStyle = '#0c0c0a'; g.beginPath();
+    g.moveTo(X(-.014), Y(0)); g.lineTo(X(.014), Y(0)); g.lineTo(X(.03), Y(-.3)); g.lineTo(X(.06), Y(-.75)); g.lineTo(X(-.06), Y(-.75)); g.lineTo(X(-.03), Y(-.3));
+    g.closePath(); g.fill();
+    g.strokeStyle = '#141412'; g.lineWidth = .04*K; g.beginPath(); g.arc(X(0), Y(0), .215*K, 0, Math.PI*2); g.stroke();
+  }, 5);
+  ironPlane(t, 1, 1, 0, -.25, 9.5);
+}
 const arc = overlay(new THREE.BufferGeometry(), basic({color:0xff3322}), 12);
 let arcN = 0;
 function setArc(p) {
