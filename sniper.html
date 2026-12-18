@@ -18,7 +18,7 @@ body.vr #exit{display:block}
 </style>
 </head>
 <body>
-<div id="msg">Полігон v8 · Наведи приціл і тисни «Вогонь». Крути телефон або веди пальцем.</div>
+<div id="msg">Полігон v9 · Наведи приціл і тисни «Вогонь». Крути телефон або веди пальцем.</div>
 <div id="bar">
   <button id="fire">Вогонь</button>
   <button id="reload">Магазин</button>
@@ -314,7 +314,7 @@ function shoot() {
   // spread = rifle/ammo dispersion + sway + muzzle climb of the previous shots
   const s = a.sd * (1 + sway*4 + recoil*100);
   const dir = forward.clone().applyAxisAngle(right, elevation() + gauss()*s).applyAxisAngle(up, gauss()*s);
-  const mesh = add(new THREE.SphereGeometry(.035, 8, 6), basic({color:0xffee66, fog:false}), 0, EYE, 0);
+  const mesh = add(new THREE.SphereGeometry(.012, 6, 4), basic({color:0xff7733, fog:false}), 0, EYE, 0);
   bullets.push({pos:camera.position.clone(), vel:dir.multiplyScalar(a.v0), a, aim, mesh, report:'', age:0, maxd:MAXD[mode]});
   mag--; cooldown = w.cycle; recoil += w.kick; recoilYaw += (Math.random()-.5)*w.kick*.9;
   if (mode !== 'ak') holdBtn = false;   // exhale after the shot
@@ -381,7 +381,7 @@ function fly(b, dt) {
     }
     if (b.pos.y <= 0 || b.pos.z < -b.maxd || b.age > 40) return finishShot(b, b.report || 'Мимо: куля не долетіла', 0);
   }
-  b.mesh.position.copy(b.pos); if (b.a.spin) b.mesh.position.x += spinDrift(b.age, b.a); b.mesh.scale.setScalar(Math.max(1, -b.pos.z/25));
+  b.mesh.position.copy(b.pos); if (b.a.spin) b.mesh.position.x += spinDrift(b.age, b.a);
 }
 function reset() {
   score = 0; note = 'Нова серія'; loadWeapon();
