@@ -17,11 +17,12 @@ body.vr #exit{display:block}
 </style>
 </head>
 <body>
-<div id="msg">Полігон v3 · Наведи приціл і тисни «Вогонь». Крути телефон або веди пальцем.</div>
+<div id="msg">Полігон v4 · Наведи приціл і тисни «Вогонь». Крути телефон або веди пальцем.</div>
 <div id="bar">
   <button id="fire">Вогонь</button>
+  <button id="breath">Затримка дихання</button>
   <button id="zoom">Приціл ×6</button>
-  <button id="range">Дальність</button>
+  <button id="range">Дальність: авто</button>
   <button id="down">▼</button><button id="up">▲</button>
   <button id="real">Балістика: ігрова</button>
   <button id="vr">VR бокс</button>
@@ -106,7 +107,7 @@ const flags = targets.map(t => {
   const pole = add(new THREE.CylinderGeometry(.04*k,.04*k,3.2*k,8), lam({color:0xdddddd}), x, 1.6*k, -t.d);
   const geo = new THREE.PlaneGeometry(1.3, .6, 16, 4); geo.translate(.65, -.3, 0);
   const cloth = add(geo, basic({color:0xff5a1f, side:THREE.DoubleSide, fog:false}), x, 3.2*k, -t.d);
-  cloth.scale.setScalar(k);
+  cloth.scale.setScalar(k); cloth.userData.d = t.d;
   cloth.userData.base = Float32Array.from(geo.attributes.position.array);
   t.parts.push(pole, cloth);
   return cloth;
@@ -118,18 +119,24 @@ function newWind() {
   const speed = .5 + Math.random()*6.5, a = (Math.random() < .5 ? 0 : Math.PI) + (Math.random()-.5)*1.2;
   windGoal.set(Math.cos(a)*speed, 0, Math.sin(a)*speed);
 }
-function waveFlags(time) {
-  const speed = wind.length(), strength = Math.min(speed/7, 1);
+let air = 1;                      // air density factor of the round; the range card assumes 1.00
+const windTmp = new THREE.Vector3();
+// wind is not uniform: it gusts and turns with distance and time
+function windAt(z) {
+  const k = .75 + .5*Math.sin(-z*.0035 + time*.15) * Math.cos(-z*.0011 - time*.07);
+  return windTmp.copy(wind).applyAxisAngle(up, .3*Math.sin(-z*.002 + time*.1)).multiplyScalar(k);
+}
+function waveFlags(t) {
   for (const f of flags) {
-    const p = f.geometry.attributes.position, base = f.userData.base;
-    const droop = (1 - strength) * 1.35;
+    const w = windAt(-f.userData.d), speed = w.length(), strength = Math.min(speed/7, 1);
+    const p = f.geometry.attributes.position, base = f.userData.base, droop = (1 - strength) * 1.35;
     for (let i = 0; i < p.count; i++) {
       const u = base[i*3], v = base[i*3+1];
-      const wave = Math.sin(u*7 - time*(4 + speed*1.6)) * .09 * u;
+      const wave = Math.sin(u*7 - t*(4 + speed*1.6)) * .09 * u;
       p.setXYZ(i, u*Math.cos(droop) + v*Math.sin(droop)*.3, v - u*Math.sin(droop), wave);
     }
     p.needsUpdate = true;
-    f.rotation.y = Math.atan2(-wind.z, wind.x);
+    f.rotation.y = Math.atan2(-w.z, w.x);
   }
 }
 
@@ -230,7 +237,7 @@ function shoot() {
   const dir = forward.clone().applyAxisAngle(right, elevation() + gauss()*s).applyAxisAngle(up, gauss()*s);
   const mesh = add(new THREE.SphereGeometry(.035, 8, 6), basic({color:0xffee66, fog:false}), 0, EYE, 0);
   bullet = {pos:camera.position.clone(), vel:dir.multiplyScalar(a.v0), a, aim, mesh, report:'', age:0};
-  shots--; reload = RELOAD;
+  shots--; reload = RELOAD; recoil += 5e-3;
   sound(.35, 1800, .5);
 }
 function finishShot(text, pts) {
@@ -243,20 +250,23 @@ function finishShot(text, pts) {
   }
 }
 const prev = new THREE.Vector3(), at = new THREE.Vector3();
+// gyroscopic spin drift of a right-hand-twist bullet grows faster than linearly with flight time
+const spinDrift = t => .095*Math.pow(t, 1.83);
 const cm = v => Math.round(Math.abs(v)*100);
 const offset = (dx, dy, d) => d < 500
   ? `${dy >= 0 ? 'вище' : 'нижче'} ${cm(dy)} см, ${dx >= 0 ? 'правіше' : 'лівіше'} ${cm(dx)} см`
   : `${dy >= 0 ? 'вище' : 'нижче'} ${Math.abs(dy/d*1000).toFixed(1)} міл, ${dx >= 0 ? 'правіше' : 'лівіше'} ${Math.abs(dx/d*1000).toFixed(1)} міл`;
 function fly(dt) {
-  const b = bullet, w = wind.clone().multiplyScalar(b.a.wm);
+  const b = bullet;
   b.age += dt;
   for (let left = dt; left > 0; left -= .002) {
     prev.copy(b.pos);
-    step(b.pos, b.vel, Math.min(.002, left), w, b.a.k);
+    step(b.pos, b.vel, Math.min(.002, left), windAt(b.pos.z).multiplyScalar(b.a.wm), b.a.k*air);
     for (const t of targets) {
       if (!t.mesh.visible) continue;
       if (!(prev.z > -t.d && b.pos.z <= -t.d)) continue;
       at.lerpVectors(prev, b.pos, (-t.d - prev.z) / (b.pos.z - prev.z));
+      if (mode === 'real') at.x += spinDrift(b.age);
       const dx = at.x - t.x, dy = at.y - EYE, miss = Math.hypot(dx, dy);
       if (miss <= t.r) {
         const ring = miss/t.r, base = ring < .19 ? 10 : ring < .39 ? 8 : ring < .58 ? 6 : ring < .78 ? 4 : 2;
@@ -269,11 +279,12 @@ function fly(dt) {
     }
     if (b.pos.y <= 0 || b.pos.z < -(mode === 'real' ? 3030 : 116) || b.age > 40) return finishShot(b.report || 'Мимо: куля не долетіла', 0);
   }
-  b.mesh.position.copy(b.pos); b.mesh.scale.setScalar(Math.max(1, -b.pos.z/25));
+  b.mesh.position.copy(b.pos); if (mode === 'real') b.mesh.position.x += spinDrift(b.age); b.mesh.scale.setScalar(Math.max(1, -b.pos.z/25));
 }
 function reset() {
   shots = SHOTS; score = 0; note = 'Нова серія';
   for (const t of targets) { t.holes.forEach(h => scene.remove(h)); t.holes = []; }
+  air = .92 + Math.random()*.16;
   applyMode();
   newWind();
 }
@@ -329,7 +340,7 @@ addEventListener('pointermove', e => {
 });
 
 /* ---------- controls and modes ---------- */
-let vr = false, hold = 0, padDown = false;
+let vr = false, hold = 0, padDown = false, holdBtn = false;
 async function setVR(on) {
   vr = on; document.body.classList.toggle('vr', on); hold = 0;
   try {
@@ -338,9 +349,18 @@ async function setVR(on) {
   } catch (e) {}
   needCenter = true; resize();
 }
+$('breath').addEventListener('pointerdown', e => { e.preventDefault(); unlock(); holdBtn = true; });
+for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) $('breath').addEventListener(ev, () => holdBtn = false);
+addEventListener('keydown', e => { if (e.code === 'KeyB') holdBtn = true; });
+addEventListener('keyup', e => { if (e.code === 'KeyB') holdBtn = false; });
 $('fire').onclick = () => { unlock(); shoot(); };
 $('zoom').onclick = () => { zoom = ZOOMS[(ZOOMS.indexOf(zoom)+1) % ZOOMS.length]; $('zoom').textContent = 'Приціл ×' + zoom; };
-$('range').onclick = () => { const r = rangesFor(); range = r[(r.indexOf(range)+1) % r.length]; trimMil = 0; };
+function rangeLabel() { $('range').textContent = 'Дальність: ' + (autoRange ? 'авто' : range + ' м'); }
+$('range').onclick = () => {
+  const o = ['auto', ...rangesFor()], cur = autoRange ? 'auto' : range, n = o[(o.indexOf(cur)+1) % o.length];
+  if (n === 'auto') autoRange = true; else { autoRange = false; range = n; trimMil = 0; }
+  rangeLabel();
+};
 $('up').onclick = () => trimMil += .1 * Math.max(1, range/500);
 $('down').onclick = () => trimMil -= .1 * Math.max(1, range/500);
 $('real').onclick = () => { mode = mode === 'game' ? 'real' : 'game'; $('real').textContent = 'Балістика: ' + (mode === 'game' ? 'ігрова' : 'реальна'); reset(); };
@@ -358,14 +378,49 @@ function resize() {
 addEventListener('resize', resize); resize();
 newWind(); wind.copy(windGoal);
 
+/* ---------- the shooter: breathing, pulse, tremor, recoil ---------- */
+const baseQ = new THREE.Quaternion(), wobQ = new THREE.Quaternion(), wobE = new THREE.Euler();
+let breathHeld = false, holdT = 0, bpm = 68, breathPh = 0, pulsePh = 0, recoil = 0, breathAmp = 1;
+const HOLD_MAX = 9;
+function wobble(dt, t) {
+  const wantHold = breathHeld && holdT < HOLD_MAX;
+  holdT = wantHold ? holdT + dt : Math.max(0, holdT - dt*(breathHeld ? 0 : .6));   // out of air: gasp until released
+  breathAmp += ((wantHold ? .08 : 1) - breathAmp) * Math.min(1, dt*4);
+  const tremor = 1 + (wantHold ? holdT/HOLD_MAX*3 : 0) + (breathHeld && !wantHold ? 3 : 0);
+  bpm += ((68 + holdT*4 + (breathHeld && !wantHold ? 25 : 0)) - bpm) * Math.min(1, dt*.5);
+  breathPh += dt*Math.PI*2*.25; pulsePh += dt*Math.PI*2*bpm/60;
+  const beat = Math.pow(Math.max(0, Math.sin(pulsePh)), 3);
+  const noise = (Math.sin(t*3.1) + Math.sin(t*5.7 + 2) + Math.sin(t*9.3 + 4)) * .12e-3 * tremor;
+  recoil *= Math.exp(-dt*3.5);
+  const pitch = breathAmp*.9e-3*Math.sin(breathPh) + .55e-3*beat*Math.sqrt(tremor) + noise + recoil;
+  const yawo = breathAmp*.3e-3*Math.sin(breathPh*.5 + 1) + .18e-3*beat + (Math.sin(t*4.3 + 1) + Math.sin(t*7.9))*.1e-3*tremor;
+  camera.quaternion.copy(baseQ).multiply(wobQ.setFromEuler(wobE.set(pitch, yawo, 0, 'YXZ')));
+}
+let autoRange = true;
+const tmpV = new THREE.Vector3();
+function rangefinder() {
+  camera.getWorldDirection(forward);
+  let best = null, bg = .025;
+  for (const t of targets) {
+    if (!t.mesh.visible) continue;
+    const g = forward.angleTo(tmpV.copy(t.mesh.position).sub(camera.position)) - Math.atan(t.r/t.d);
+    if (g < bg) { bg = g; best = t; }
+  }
+  if (best && best.d !== range) { range = best.d; trimMil = 0; }
+}
+
 /* ---------- loop ---------- */
 const clock = new THREE.Clock();
 let time = 0, gust = 9;
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), .05);
   time += dt;
-  before.copy(camera.quaternion);
+  before.copy(baseQ);
+  camera.quaternion.copy(baseQ);
   look(dt);
+  baseQ.copy(camera.quaternion);
+  wobble(dt, time);
+  if (autoRange) rangefinder();
   if ((gust -= dt) <= 0 && !bullet) { newWind(); gust = 10 + Math.random()*8; }
   wind.lerp(windGoal, Math.min(1, dt*.7));
   waveFlags(time);
@@ -379,17 +434,18 @@ renderer.setAnimationLoop(() => {
 
   // VR without buttons: keep the aim slow over the firing sector and the rifle fires itself
   camera.getWorldDirection(forward);
-  const turn = before.angleTo(camera.quaternion)/Math.max(dt, .001);
+  const turn = before.angleTo(baseQ)/Math.max(dt, .001);
   sway += (Math.min(turn/rad(10), 1) - sway) * Math.min(1, dt*3);
   const slow = turn < rad(2.5);
   const inSector = Math.abs(forward.y) < .12 && forward.z < -.82;
   if (vr && slow && inSector && !bullet && reload <= 0 && shots > 0) {
     if ((hold += dt) >= HOLD) { shoot(); hold = 0; }
   } else hold = 0;
+  breathHeld = holdBtn || (vr && hold > 0);
   setArc(hold/HOLD);
 
   const side = Math.abs(wind.x) < .2 ? '' : wind.x > 0 ? '→ праворуч' : '← ліворуч';
-  const lines = [`Вітер ${wind.length().toFixed(1)} м/с ${side}`, `Набої: ${shots}   Бали: ${score}`,
+  const lines = [`Вітер ${wind.length().toFixed(1)} м/с ${side}`, `Набої: ${shots}  Бали: ${score}  Пульс ${Math.round(bpm)}` + (breathHeld ? `  Дих. ${Math.max(0, HOLD_MAX-holdT).toFixed(1)}с` : ''),
     `Дальність ${range} м · підйом ${(elevation()*1000).toFixed(1)} міл`, note];
   if (lines.join() !== lastHud) { lastHud = lines.join(); hud(lines); }
 
