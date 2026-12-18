@@ -17,14 +17,14 @@ body.vr #exit{display:block}
 </style>
 </head>
 <body>
-<div id="msg">Полігон v4 · Наведи приціл і тисни «Вогонь». Крути телефон або веди пальцем.</div>
+<div id="msg">Полігон v5 · Наведи приціл і тисни «Вогонь». Крути телефон або веди пальцем.</div>
 <div id="bar">
   <button id="fire">Вогонь</button>
   <button id="breath">Затримка дихання</button>
   <button id="zoom">Приціл ×6</button>
   <button id="range">Дальність: авто</button>
   <button id="down">▼</button><button id="up">▲</button>
-  <button id="real">Балістика: ігрова</button>
+  <button id="real">Зброя: ігрова</button>
   <button id="vr">VR бокс</button>
   <button id="center">Центрувати</button>
 </div>
@@ -36,14 +36,23 @@ addEventListener('error', e => { $('msg').textContent = 'Помилка: ' + e.m
 
 const EYE = 1.5, G = 9.81, SHOTS = 10, ZERO = 25, HOLD = 1.5, RELOAD = 1.8;
 // v0 m/s, drag k, wind multiplier. "game" exaggerates drop and drift so they matter at 25-100 m
-const AMMO = { game: {v0:220, k:.0025, wm:2.5, sd:.0011}, real: {v0:900, k:.0008, wm:.35, sd:.0002} };
+// ak = 5.45x39 from open sights: fast but light bullet, ~2 MOA rifle, no scope
+const AMMO = {
+  game: {v0:220, k:.0025, wm:2.5, sd:.0011, spin:0},
+  real: {v0:900, k:.0008, wm:.35, sd:.0002, spin:.095},
+  ak:   {v0:900, k:.0014, wm:.6,  sd:.0006, spin:.03}
+};
+const MAXD = {game:116, ak:520, real:3030};
 let sway = 0;
 function gauss() { return (Math.random()+Math.random()+Math.random()+Math.random()-2) * 1.73; }
 let mode = 'game';
+const inMode = t => mode === 'real' || t.d <= (mode === 'ak' ? 500 : 100);
 function applyMode() {
-  for (const t of targets) t.parts.forEach(m => m.visible = !t.far || mode === 'real');
+  for (const t of targets) t.parts.forEach(m => m.visible = inMode(t));
   backstop.visible = mode === 'game';
-  if (!rangesFor().includes(range)) range = 25;
+  if (!rangesFor().includes(range)) range = mode === 'ak' ? 300 : 25;
+  const iron_ = mode === 'ak';
+  lens.visible = crossMesh.visible = !iron_; iron.visible = iron_;
 }
 
 const renderer = new THREE.WebGLRenderer({antialias:true});
@@ -85,22 +94,41 @@ scene.add(new THREE.HemisphereLight(0xffffff, 0x4a5a30, .95));
 const sun = new THREE.DirectionalLight(0xfff0d0, .35); sun.position.set(3,8,5); scene.add(sun);
 
 /* ---------- targets and flags ---------- */
-const face = canvasTex(256, 256, g => {
-  [[126,'#f4f4f4'],[100,'#111'],[74,'#2b6cb0'],[50,'#d0342c'],[24,'#f2c230']].forEach(([r,c]) => {
-    g.fillStyle = c; g.beginPath(); g.arc(128,128,r,0,7); g.fill();
-  });
+// standing figure, 1.8 m: one set of shapes is used both for the picture and for the hit test
+const FIG_W = 1, FIG_H = 1.8, PX = 128;
+function zoneAt(u, v) {                      // u: metres from the axis, v: metres above the ground (1.8 m figure)
+  if (u*u + (v-1.62)*(v-1.62) <= .0121) return 10;                                   // head
+  if (v > 1.5 && v <= 1.55 && Math.abs(u) <= .05) return 6;                          // neck
+  if (v > .95 && v <= 1.5) {                                                         // torso
+    const hw = .17 + .06*Math.min(1, (v-.95)/.55);
+    if (Math.abs(u) <= hw) return v > 1.2 ? 8 : 6;
+  }
+  if (v >= 0 && v <= .95 && Math.abs(u) <= .17 && Math.abs(u) >= .015) return 3;     // legs
+  return 0;
+}
+const ZONE = {10:'голова', 8:'груди', 6:'корпус', 3:'ноги'};
+const figure = canvasTex(128, 230, g => {
+  const X = x => (x + .5)*PX, Y = y => (FIG_H - y)*PX;
+  g.lineWidth = 3; g.strokeStyle = '#2a2a2a';
+  const poly = (pts, c) => { g.fillStyle = c; g.beginPath(); pts.forEach(([x,y],i) => i ? g.lineTo(X(x),Y(y)) : g.moveTo(X(x),Y(y))); g.closePath(); g.fill(); g.stroke(); };
+  poly([[-.17,0],[-.015,0],[-.015,.95],[-.17,.95]], '#d8c79b');
+  poly([[.015,0],[.17,0],[.17,.95],[.015,.95]], '#d8c79b');
+  poly([[-.23,1.5],[.23,1.5],[.17,.95],[-.17,.95]], '#d8c79b');
+  poly([[-.23,1.5],[.23,1.5],[.197,1.2],[-.197,1.2]], '#bda46a');
+  poly([[-.05,1.5],[.05,1.5],[.05,1.55],[-.05,1.55]], '#d8c79b');
+  g.fillStyle = '#c9b27a'; g.beginPath(); g.arc(X(0), Y(1.62), .11*PX, 0, 7); g.fill(); g.stroke();
 });
-const wood = lam({color:0x6b4a2b});
-const SPECS = [[25,-3.5,.3,1], [50,.5,.45,2], [100,8,.6,4], [500,-22,1,8], [1000,30,1.5,16], [2000,-30,2.5,32], [3000,150,3.5,64]];
-const targets = SPECS.map(([d, x, r, mult]) => {
+const SPECS = [[25,-3.5,1,1], [50,.5,1,2], [100,8,1,4], [150,-12,1,5], [200,22,1,6], [300,-18,1,8], [400,24,1,10],
+               [500,-22,1,12], [1000,30,2,20], [2000,-30,3.5,40], [3000,150,5,80]];
+const targets = SPECS.map(([d, x, s, mult]) => {
   const k = Math.max(1, d/100), parts = [];
-  const t = add(new THREE.CircleGeometry(r, 48), basic({map:face, transparent:true, fog:false}), x, EYE, -d);
-  parts.push(t, add(new THREE.BoxGeometry(.08*k, EYE, .06), wood, x, EYE/2, -d-.06));
+  const t = add(new THREE.PlaneGeometry(FIG_W*s, FIG_H*s), basic({map:figure, transparent:true, alphaTest:.05, fog:false}), x, FIG_H*s/2, -d);
+  parts.push(t);
   const sign = canvasTex(256, 128, g => {
     g.fillStyle = '#fff'; g.fillRect(0,0,256,128); g.fillStyle = '#111'; g.font = 'bold 76px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(d+' м', 128, 68);
   });
-  parts.push(add(new THREE.PlaneGeometry(.9*k, .45*k), basic({map:sign, fog:false}), x, .35*k, -d+.02));
-  return {mesh:t, d, x, r, mult, holes:[], parts, far:d > 100};
+  parts.push(add(new THREE.PlaneGeometry(.9*k, .45*k), basic({map:sign, fog:false}), x + .5*s + .6*k, .35*k, -d+.02));
+  return {mesh:t, d, x, s, r:.4*s, size:FIG_H*s/2, aimY:1.3*s, mult, holes:[], parts};
 });
 const flags = targets.map(t => {
   const k = Math.min(10, Math.max(1, t.d/100)), x = t.x - t.r - 1.3*k;
@@ -164,12 +192,12 @@ function solveElev(a, d) {
   return elevCache[key] = (lo+hi)/2;
 }
 let range = 25, trimMil = 0;
-const rangesFor = () => mode === 'real' ? targets.map(t => t.d) : targets.filter(t => !t.far).map(t => t.d);
+const rangesFor = () => mode === 'ak' ? [100,200,300,400,500] : targets.filter(inMode).map(t => t.d);
 function elevation() { return solveElev(AMMO[mode], range) + trimMil/1000; }
 
 /* ---------- scope: magnified picture on a lens in the middle of the view ---------- */
 const R = 2.6, DIST = 10;
-let zoom = 6;
+let zoom = 6, zoomSaved = 6;
 const ZOOMS = [3, 6, 12, 25, 50];
 const rt = new THREE.WebGLRenderTarget(768, 768);
 const scopeCam = new THREE.PerspectiveCamera(5, 1, 2, 5000);
@@ -178,7 +206,7 @@ function overlay(geo, mat, order, y = 0) {
   mat.depthTest = false; mat.depthWrite = false; mat.transparent = true; mat.fog = false;
   const m = new THREE.Mesh(geo, mat); m.renderOrder = order; m.position.y = y; scope.add(m); return m;
 }
-overlay(new THREE.CircleGeometry(R, 64), basic({map:rt.texture}), 10);
+const lens = overlay(new THREE.CircleGeometry(R, 64), basic({map:rt.texture}), 10);
 const cross = canvasTex(512, 512, g => {
   g.strokeStyle = '#000'; g.lineWidth = 14; g.beginPath(); g.arc(256,256,249,0,7); g.stroke();
   g.lineWidth = 2; g.beginPath();
@@ -189,7 +217,17 @@ const cross = canvasTex(512, 512, g => {
   }
   g.stroke(); g.fillStyle = '#e00'; g.beginPath(); g.arc(256,256,3,0,7); g.fill();
 });
-overlay(new THREE.PlaneGeometry(R*2, R*2), basic({map:cross}), 11);
+const crossMesh = overlay(new THREE.PlaneGeometry(R*2, R*2), basic({map:cross}), 11);
+// AK-74 open sights: U-notch rear sight, front post inside a hood. 1 unit = half the view height.
+const iron = new THREE.Group(); iron.position.z = -1; iron.visible = false; camera.add(iron);
+function ironPart(geo, x, y) {
+  const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({color:0x101010, depthTest:false, depthWrite:false, fog:false}));
+  m.position.set(x, y, 0); m.renderOrder = 9; iron.add(m);
+}
+ironPart(new THREE.PlaneGeometry(8, 1.2), -4.075, -.6);      // rear sight, left of the notch
+ironPart(new THREE.PlaneGeometry(8, 1.2), 4.075, -.6);       // rear sight, right of the notch
+ironPart(new THREE.PlaneGeometry(.035, 1), 0, -.5);          // front post, its tip is the aiming point
+ironPart(new THREE.RingGeometry(.2, .225, 48), 0, 0);        // front sight hood
 const arc = overlay(new THREE.BufferGeometry(), basic({color:0xff3322}), 12);
 let arcN = 0;
 function setArc(p) {
@@ -228,6 +266,7 @@ function shoot() {
   // the target closest to the aim is the one the miss report refers to
   let aim = targets[0], gap = Infinity;
   for (const t of targets) {
+    if (!t.mesh.visible) continue;
     const g = forward.angleTo(t.mesh.position.clone().sub(camera.position));
     if (g < gap) { gap = g; aim = t; }
   }
@@ -251,7 +290,7 @@ function finishShot(text, pts) {
 }
 const prev = new THREE.Vector3(), at = new THREE.Vector3();
 // gyroscopic spin drift of a right-hand-twist bullet grows faster than linearly with flight time
-const spinDrift = t => .095*Math.pow(t, 1.83);
+const spinDrift = (t, a) => a.spin*Math.pow(t, 1.83);
 const cm = v => Math.round(Math.abs(v)*100);
 const offset = (dx, dy, d) => d < 500
   ? `${dy >= 0 ? 'вище' : 'нижче'} ${cm(dy)} см, ${dx >= 0 ? 'правіше' : 'лівіше'} ${cm(dx)} см`
@@ -266,20 +305,19 @@ function fly(dt) {
       if (!t.mesh.visible) continue;
       if (!(prev.z > -t.d && b.pos.z <= -t.d)) continue;
       at.lerpVectors(prev, b.pos, (-t.d - prev.z) / (b.pos.z - prev.z));
-      if (mode === 'real') at.x += spinDrift(b.age);
-      const dx = at.x - t.x, dy = at.y - EYE, miss = Math.hypot(dx, dy);
-      if (miss <= t.r) {
-        const ring = miss/t.r, base = ring < .19 ? 10 : ring < .39 ? 8 : ring < .58 ? 6 : ring < .78 ? 4 : 2;
-        const hole = add(new THREE.CircleGeometry(.03*Math.max(1, t.d/100), 10), basic({color:0x00ff66, fog:false}), at.x, at.y, -t.d+.01);
+      if (b.a.spin) at.x += spinDrift(b.age, b.a);
+      const dx = at.x - t.x, dy = at.y - t.aimY, pts = zoneAt(dx/t.s, at.y/t.s);
+      if (pts) {
+        const hole = add(new THREE.CircleGeometry(.03*t.s, 10), basic({color:0x00ff66, fog:false}), at.x, at.y, -t.d+.01);
         t.holes.push(hole);
         sound(.15, 5000, .3);
-        return finishShot(`Влучив ${t.d} м: +${base*t.mult} (${offset(dx, dy, t.d)})`, base*t.mult);
+        return finishShot(`Влучив ${t.d} м, ${ZONE[pts]}: +${pts*t.mult} (${offset(dx, dy, t.d)})`, pts*t.mult);
       }
       if (t === b.aim) b.report = `Мимо ${t.d} м: ${offset(dx, dy, t.d)}`;
     }
-    if (b.pos.y <= 0 || b.pos.z < -(mode === 'real' ? 3030 : 116) || b.age > 40) return finishShot(b.report || 'Мимо: куля не долетіла', 0);
+    if (b.pos.y <= 0 || b.pos.z < -MAXD[mode] || b.age > 40) return finishShot(b.report || 'Мимо: куля не долетіла', 0);
   }
-  b.mesh.position.copy(b.pos); if (mode === 'real') b.mesh.position.x += spinDrift(b.age); b.mesh.scale.setScalar(Math.max(1, -b.pos.z/25));
+  b.mesh.position.copy(b.pos); if (b.a.spin) b.mesh.position.x += spinDrift(b.age, b.a); b.mesh.scale.setScalar(Math.max(1, -b.pos.z/25));
 }
 function reset() {
   shots = SHOTS; score = 0; note = 'Нова серія';
@@ -355,15 +393,26 @@ addEventListener('keydown', e => { if (e.code === 'KeyB') holdBtn = true; });
 addEventListener('keyup', e => { if (e.code === 'KeyB') holdBtn = false; });
 $('fire').onclick = () => { unlock(); shoot(); };
 $('zoom').onclick = () => { zoom = ZOOMS[(ZOOMS.indexOf(zoom)+1) % ZOOMS.length]; $('zoom').textContent = 'Приціл ×' + zoom; };
-function rangeLabel() { $('range').textContent = 'Дальність: ' + (autoRange ? 'авто' : range + ' м'); }
+function rangeLabel() { $('range').textContent = mode === 'ak' ? 'Планка: ' + range/100 : 'Дальність: ' + (autoRange ? 'авто' : range + ' м'); }
 $('range').onclick = () => {
-  const o = ['auto', ...rangesFor()], cur = autoRange ? 'auto' : range, n = o[(o.indexOf(cur)+1) % o.length];
+  const o = mode === 'ak' ? rangesFor() : ['auto', ...rangesFor()], cur = autoRange ? 'auto' : range, n = o[(o.indexOf(cur)+1) % o.length];
   if (n === 'auto') autoRange = true; else { autoRange = false; range = n; trimMil = 0; }
   rangeLabel();
 };
 $('up').onclick = () => trimMil += .1 * Math.max(1, range/500);
 $('down').onclick = () => trimMil -= .1 * Math.max(1, range/500);
-$('real').onclick = () => { mode = mode === 'game' ? 'real' : 'game'; $('real').textContent = 'Балістика: ' + (mode === 'game' ? 'ігрова' : 'реальна'); reset(); };
+const WEAPONS = ['game', 'real', 'ak'], WNAME = {game:'ігрова', real:'снайперка', ak:'АК-74'};
+$('real').onclick = () => {
+  if (mode === 'ak') zoom = zoomSaved;
+  mode = WEAPONS[(WEAPONS.indexOf(mode)+1) % WEAPONS.length];
+  if (mode === 'ak') { zoomSaved = zoom; zoom = 3; autoRange = false; range = 300; }
+  else autoRange = true;
+  trimMil = 0; needCenter = true;
+  $('real').textContent = 'Зброя: ' + WNAME[mode];
+  $('zoom').textContent = 'Приціл ×' + zoom; $('zoom').style.display = mode === 'ak' ? 'none' : '';
+  rangeLabel(); reset(); resize();
+  note = mode === 'ak' ? 'АК-74: відкритий приціл. Планка = дальність у сотнях метрів' : 'Зброя: ' + WNAME[mode];
+};
 $('vr').onclick = () => { unlock(); setVR(true); };
 $('exit').onclick = () => setVR(false);
 $('center').onclick = () => { unlock(); needCenter = true; if (!orient) yaw = pitch = 0; };
@@ -372,8 +421,11 @@ addEventListener('keydown', e => { if (e.code === 'Space' || e.code === 'Enter')
 function resize() {
   renderer.setSize(innerWidth, innerHeight);
   camera.aspect = innerWidth/innerHeight;
-  camera.fov = !vr && camera.aspect < 1 ? 85 : 75;
+  camera.fov = mode === 'ak' ? (vr ? 40 : camera.aspect < 1 ? 50 : 30) : (!vr && camera.aspect < 1 ? 85 : 75);
   camera.updateProjectionMatrix();
+  const half = Math.tan(rad(camera.fov/2));
+  iron.scale.setScalar(half);
+  scope.scale.setScalar(mode === 'ak' ? half/Math.tan(rad(37.5)) : 1);
 }
 addEventListener('resize', resize); resize();
 newWind(); wind.copy(windGoal);
@@ -403,7 +455,7 @@ function rangefinder() {
   let best = null, bg = .025;
   for (const t of targets) {
     if (!t.mesh.visible) continue;
-    const g = forward.angleTo(tmpV.copy(t.mesh.position).sub(camera.position)) - Math.atan(t.r/t.d);
+    const g = forward.angleTo(tmpV.copy(t.mesh.position).sub(camera.position)) - Math.atan(t.size*.8/t.d);
     if (g < bg) { bg = g; best = t; }
   }
   if (best && best.d !== range) { range = best.d; trimMil = 0; }
@@ -420,7 +472,7 @@ renderer.setAnimationLoop(() => {
   look(dt);
   baseQ.copy(camera.quaternion);
   wobble(dt, time);
-  if (autoRange) rangefinder();
+  if (autoRange && mode !== 'ak') rangefinder();
   if ((gust -= dt) <= 0 && !bullet) { newWind(); gust = 10 + Math.random()*8; }
   wind.lerp(windGoal, Math.min(1, dt*.7));
   waveFlags(time);
@@ -446,7 +498,7 @@ renderer.setAnimationLoop(() => {
 
   const side = Math.abs(wind.x) < .2 ? '' : wind.x > 0 ? '→ праворуч' : '← ліворуч';
   const lines = [`Вітер ${wind.length().toFixed(1)} м/с ${side}`, `Набої: ${shots}  Бали: ${score}  Пульс ${Math.round(bpm)}` + (breathHeld ? `  Дих. ${Math.max(0, HOLD_MAX-holdT).toFixed(1)}с` : ''),
-    `Дальність ${range} м · підйом ${(elevation()*1000).toFixed(1)} міл`, note];
+    (mode === 'ak' ? `Планка ${range/100} (${range} м)` : `Дальність ${range} м`) + ` · підйом ${(elevation()*1000).toFixed(1)} міл`, note];
   if (lines.join() !== lastHud) { lastHud = lines.join(); hud(lines); }
 
   // picture for the scope
@@ -454,9 +506,11 @@ renderer.setAnimationLoop(() => {
   scopeCam.position.copy(camera.position); scopeCam.quaternion.copy(camera.quaternion);
   scopeCam.fov = 2*THREE.MathUtils.radToDeg(Math.atan(R/DIST/zoom));
   scopeCam.updateProjectionMatrix();
-  scope.visible = false;
-  renderer.setRenderTarget(rt); renderer.render(scene, scopeCam); renderer.setRenderTarget(null);
-  scope.visible = true;
+  if (mode !== 'ak') {
+    scope.visible = false;
+    renderer.setRenderTarget(rt); renderer.render(scene, scopeCam); renderer.setRenderTarget(null);
+    scope.visible = true;
+  }
 
   const w = innerWidth, h = innerHeight;
   if (vr) {
