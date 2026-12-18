@@ -18,9 +18,11 @@ body.vr #exit{display:block}
 </style>
 </head>
 <body>
-<div id="msg">Полігон v7 · Наведи приціл і тисни «Вогонь». Крути телефон або веди пальцем.</div>
+<div id="msg">Полігон v8 · Наведи приціл і тисни «Вогонь». Крути телефон або веди пальцем.</div>
 <div id="bar">
   <button id="fire">Вогонь</button>
+  <button id="reload">Магазин</button>
+  <button id="firemode" style="display:none">Вогонь: одиночний</button>
   <button id="breath">Затримка дихання</button>
   <button id="zoom">Приціл ×6</button>
   <button id="range">Дальність: авто</button>
@@ -35,7 +37,14 @@ body.vr #exit{display:block}
 const $ = id => document.getElementById(id);
 addEventListener('error', e => { $('msg').textContent = 'Помилка: ' + e.message + ' (рядок ' + e.lineno + ')'; });
 
-const EYE = 1.5, G = 9.81, SHOTS = 10, ZERO = 25, HOLD = 1.5, RELOAD = 1.8;
+const EYE = 1.5, G = 9.81, HOLD = 1.5;
+// mag: magazine size, total: rounds per series, cycle: seconds between shots, reload: seconds, kick: recoil (rad)
+const WSPEC = {
+  game: {mag:10, total:10, cycle:1.5, reload:0,   kick:5e-3},
+  real: {mag:5,  total:10, cycle:1.6, reload:3.5, kick:7e-3},   // bolt action, 5-round magazine, single shots
+  ak:   {mag:30, total:60, cycle:.1,  reload:2.6, kick:2.2e-3}  // ~600 rpm
+};
+const FIRE = [{name:'одиночний', n:1}, {name:'черга по 3', n:3}, {name:'автомат', n:999}];
 // v0 m/s, drag k, wind multiplier. "game" exaggerates drop and drift so they matter at 25-100 m
 // ak = 5.45x39 from open sights: fast but light bullet, ~2 MOA rifle, no scope
 const AMMO = {
@@ -274,7 +283,10 @@ function hud(lines) {
 }
 
 /* ---------- shooting ---------- */
-let shots = SHOTS, score = 0, best = 0, reload = 0, restart = 0, bullet = null, note = 'Дальність і підйом: кнопки внизу', lastHud = '';
+const bullets = [];
+let mag = 0, reserve = 0, cooldown = 0, reloadT = 0, fireMode = 0, burstLeft = 0, trigger = false, triggerPrev = false, vrHoldT = 0;
+function loadWeapon() { const w = WSPEC[mode]; mag = w.mag; reserve = w.total - w.mag; cooldown = reloadT = burstLeft = 0; }
+let score = 0, best = 0, restart = 0, note = 'Дальність і підйом: кнопки внизу', lastHud = '';
 try { best = +localStorage.getItem('range-best') || 0; } catch (e) {}
 const forward = new THREE.Vector3(), up = new THREE.Vector3(0,1,0);
 let audio;
@@ -287,7 +299,8 @@ function sound(dur, freq, vol) {
   s.connect(f).connect(g).connect(audio.destination); s.start();
 }
 function shoot() {
-  if (bullet || reload > 0 || shots <= 0) return;
+  const w = WSPEC[mode];
+  if (reloadT > 0 || cooldown > 0 || mag <= 0 || restart > 0) return false;
   const a = AMMO[mode];
   camera.getWorldDirection(forward);
   // the target closest to the aim is the one the miss report refers to
@@ -298,18 +311,43 @@ function shoot() {
     if (g < gap) { gap = g; aim = t; }
   }
   const right = new THREE.Vector3().crossVectors(forward, up).normalize();
-  // spread = rifle/ammo dispersion + the shooter's breathing sway (grows when you move the aim fast)
-  const s = a.sd * (1 + sway*4);
+  // spread = rifle/ammo dispersion + sway + muzzle climb of the previous shots
+  const s = a.sd * (1 + sway*4 + recoil*100);
   const dir = forward.clone().applyAxisAngle(right, elevation() + gauss()*s).applyAxisAngle(up, gauss()*s);
   const mesh = add(new THREE.SphereGeometry(.035, 8, 6), basic({color:0xffee66, fog:false}), 0, EYE, 0);
-  bullet = {pos:camera.position.clone(), vel:dir.multiplyScalar(a.v0), a, aim, mesh, report:'', age:0};
-  shots--; reload = RELOAD; recoil += 5e-3; holdBtn = false;   // exhale after the shot
-  sound(.35, 1800, .5);
+  bullets.push({pos:camera.position.clone(), vel:dir.multiplyScalar(a.v0), a, aim, mesh, report:'', age:0, maxd:MAXD[mode]});
+  mag--; cooldown = w.cycle; recoil += w.kick; recoilYaw += (Math.random()-.5)*w.kick*.9;
+  if (mode !== 'ak') holdBtn = false;   // exhale after the shot
+  sound(mode === 'ak' ? .12 : .35, 1800, .5);
+  return true;
 }
-function finishShot(text, pts) {
+function finishShot(b, text, pts) {
   score += pts; note = text;
-  scene.remove(bullet.mesh); bullet = null;
-  if (shots === 0) {
+  scene.remove(b.mesh); bullets.splice(bullets.indexOf(b), 1);
+}
+function startReload() {
+  const w = WSPEC[mode];
+  if (reloadT > 0 || mag >= w.mag || reserve <= 0 || w.reload <= 0) return;
+  reloadT = w.reload; burstLeft = 0; note = 'Перезаряджання…'; sound(.2, 900, .25);
+}
+function press() {                    // trigger pulled
+  if (restart > 0) return;
+  if (mag <= 0) return startReload();
+  burstLeft = mode === 'ak' ? FIRE[fireMode].n : 1;
+}
+function weaponUpdate(dt) {
+  const w = WSPEC[mode];
+  cooldown = Math.max(0, cooldown - dt); vrHoldT = Math.max(0, vrHoldT - dt);
+  if (reloadT > 0) {
+    if ((reloadT -= dt) <= 0) { const n = Math.min(w.mag - mag, reserve); mag += n; reserve -= n; note = 'Магазин вставлено'; sound(.15, 700, .3); }
+    triggerPrev = trigger; return;
+  }
+  if (trigger && !triggerPrev) press();
+  triggerPrev = trigger;
+  if (burstLeft > 0 && mode === 'ak' && fireMode === 2 && !(trigger || vrHoldT > 0)) burstLeft = 0;   // auto stops on release
+  if (burstLeft > 0 && cooldown <= 0) { if (shoot()) burstLeft--; else if (mag <= 0) burstLeft = 0; }
+  // the series ends when every round is spent and every bullet has landed
+  if (!restart && !bullets.length && mag <= 0 && reserve <= 0) {
     best = Math.max(best, score);
     try { localStorage.setItem('range-best', best); } catch (e) {}
     note = `Кінець! Балів: ${score}, рекорд: ${best}`; restart = 6;
@@ -322,8 +360,7 @@ const cm = v => Math.round(Math.abs(v)*100);
 const offset = (dx, dy, d) => d < 500
   ? `${dy >= 0 ? 'вище' : 'нижче'} ${cm(dy)} см, ${dx >= 0 ? 'правіше' : 'лівіше'} ${cm(dx)} см`
   : `${dy >= 0 ? 'вище' : 'нижче'} ${Math.abs(dy/d*1000).toFixed(1)} міл, ${dx >= 0 ? 'правіше' : 'лівіше'} ${Math.abs(dx/d*1000).toFixed(1)} міл`;
-function fly(dt) {
-  const b = bullet;
+function fly(b, dt) {
   b.age += dt;
   for (let left = dt; left > 0; left -= .002) {
     prev.copy(b.pos);
@@ -338,16 +375,17 @@ function fly(dt) {
         const hole = add(new THREE.CircleGeometry(.03*t.s, 10), basic({color:0x00ff66, fog:false}), at.x, at.y, -t.d+.01);
         t.holes.push(hole);
         sound(.15, 5000, .3);
-        return finishShot(`Влучив ${t.d} м, ${ZONE[pts]}: +${pts*t.mult} (${offset(dx, dy, t.d)})`, pts*t.mult);
+        return finishShot(b, `Влучив ${t.d} м, ${ZONE[pts]}: +${pts*t.mult} (${offset(dx, dy, t.d)})`, pts*t.mult);
       }
       if (t === b.aim) b.report = `Мимо ${t.d} м: ${offset(dx, dy, t.d)}`;
     }
-    if (b.pos.y <= 0 || b.pos.z < -MAXD[mode] || b.age > 40) return finishShot(b.report || 'Мимо: куля не долетіла', 0);
+    if (b.pos.y <= 0 || b.pos.z < -b.maxd || b.age > 40) return finishShot(b, b.report || 'Мимо: куля не долетіла', 0);
   }
   b.mesh.position.copy(b.pos); if (b.a.spin) b.mesh.position.x += spinDrift(b.age, b.a); b.mesh.scale.setScalar(Math.max(1, -b.pos.z/25));
 }
 function reset() {
-  shots = SHOTS; score = 0; note = 'Нова серія';
+  score = 0; note = 'Нова серія'; loadWeapon();
+  bullets.forEach(b => scene.remove(b.mesh)); bullets.length = 0;
   for (const t of targets) { t.holes.forEach(h => scene.remove(h)); t.holes = []; }
   air = .92 + Math.random()*.16;
   applyMode();
@@ -393,9 +431,9 @@ async function unlock() {
   try { const D = window.DeviceOrientationEvent; if (!orient && D && D.requestPermission) await D.requestPermission(); } catch (e) {}
 }
 let drag = null;
-renderer.domElement.addEventListener('pointerdown', e => { drag = [e.clientX, e.clientY]; unlock(); if (vr) shoot(); });
-addEventListener('pointerup', () => drag = null);
-addEventListener('pointercancel', () => drag = null);
+renderer.domElement.addEventListener('pointerdown', e => { drag = [e.clientX, e.clientY]; unlock(); if (vr) fireHeld = true; });
+addEventListener('pointerup', () => { drag = null; fireHeld = false; });
+addEventListener('pointercancel', () => { drag = null; fireHeld = false; });
 addEventListener('pointermove', e => {
   if (!drag || vr) return;
   const k = .006/zoom, dx = (e.clientX-drag[0])*k, dy = (e.clientY-drag[1])*k;
@@ -405,7 +443,7 @@ addEventListener('pointermove', e => {
 });
 
 /* ---------- controls and modes ---------- */
-let vr = false, hold = 0, padDown = false, holdBtn = false;
+let vr = false, hold = 0, holdBtn = false, fireHeld = false;
 async function setVR(on) {
   vr = on; document.body.classList.toggle('vr', on); hold = 0;
   try {
@@ -416,7 +454,11 @@ async function setVR(on) {
 }
 $('breath').addEventListener('pointerdown', e => { e.preventDefault(); unlock(); if (gasp <= 0) holdBtn = !holdBtn; });
 addEventListener('keydown', e => { if (e.code === 'KeyB' && !e.repeat && gasp <= 0) holdBtn = !holdBtn; });
-$('fire').onclick = () => { unlock(); shoot(); };
+$('fire').addEventListener('pointerdown', e => { e.preventDefault(); unlock(); fireHeld = true; });
+$('reload').addEventListener('pointerdown', e => { e.preventDefault(); unlock(); startReload(); });
+$('firemode').addEventListener('pointerdown', e => {
+  e.preventDefault(); fireMode = (fireMode + 1) % FIRE.length; $('firemode').textContent = 'Вогонь: ' + FIRE[fireMode].name; burstLeft = 0;
+});
 $('zoom').onclick = () => { zoom = ZOOMS[(ZOOMS.indexOf(zoom)+1) % ZOOMS.length]; $('zoom').textContent = 'Приціл ×' + zoom; };
 function rangeLabel() { $('range').textContent = mode === 'ak' ? 'Планка: ' + range/100 : 'Дальність: ' + (autoRange ? 'авто' : range + ' м'); }
 $('range').onclick = () => {
@@ -434,7 +476,7 @@ $('real').onclick = () => {
   else autoRange = true;
   trimMil = 0; needCenter = true;
   $('real').textContent = 'Зброя: ' + WNAME[mode];
-  $('zoom').textContent = 'Приціл ×' + zoom; $('zoom').style.display = mode === 'ak' ? 'none' : '';
+  $('zoom').textContent = 'Приціл ×' + zoom; $('zoom').style.display = mode === 'ak' ? 'none' : ''; $('firemode').style.display = mode === 'ak' ? '' : 'none';
   rangeLabel(); reset(); resize();
   note = mode === 'ak' ? 'АК-74: відкритий приціл. Планка = дальність у сотнях метрів' : 'Зброя: ' + WNAME[mode];
 };
@@ -442,7 +484,12 @@ $('vr').onclick = () => { unlock(); setVR(true); };
 $('exit').onclick = () => setVR(false);
 $('center').onclick = () => { unlock(); needCenter = true; if (!orient) yaw = pitch = 0; };
 applyMode();
-addEventListener('keydown', e => { if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); shoot(); } });
+addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); fireHeld = true; }
+  if (e.code === 'KeyR') startReload();
+  if (e.code === 'KeyV' && mode === 'ak') $('firemode').dispatchEvent(new Event('pointerdown'));
+});
+addEventListener('keyup', e => { if (e.code === 'Space' || e.code === 'Enter') fireHeld = false; });
 function resize() {
   renderer.setSize(innerWidth, innerHeight);
   camera.aspect = innerWidth/innerHeight;
@@ -454,10 +501,11 @@ function resize() {
 }
 addEventListener('resize', resize); resize();
 newWind(); wind.copy(windGoal);
+loadWeapon();
 
 /* ---------- the shooter: breathing, pulse, tremor, recoil ---------- */
 const baseQ = new THREE.Quaternion(), wobQ = new THREE.Quaternion(), wobE = new THREE.Euler();
-let gasp = 0, lastBreathBtn = null, breathHeld = false, holdT = 0, bpm = 68, breathPh = 0, pulsePh = 0, recoil = 0, breathAmp = 1;
+let recoilYaw = 0, gasp = 0, lastBreathBtn = null, breathHeld = false, holdT = 0, bpm = 68, breathPh = 0, pulsePh = 0, recoil = 0, breathAmp = 1;
 const HOLD_MAX = 9;
 function wobble(dt, t) {
   if (holdBtn && holdT >= HOLD_MAX) { holdBtn = false; gasp = 3; }          // out of air: forced exhale and a gasp
@@ -470,9 +518,9 @@ function wobble(dt, t) {
   breathPh += dt*Math.PI*2*.25; pulsePh += dt*Math.PI*2*bpm/60;
   const beat = Math.pow(Math.max(0, Math.sin(pulsePh)), 3);
   const noise = (Math.sin(t*3.1) + Math.sin(t*5.7 + 2) + Math.sin(t*9.3 + 4)) * .12e-3 * tremor;
-  recoil *= Math.exp(-dt*3.5);
+  recoil *= Math.exp(-dt*3.5); recoilYaw *= Math.exp(-dt*3.5);
   const pitch = breathAmp*.9e-3*Math.sin(breathPh) + .55e-3*beat*Math.sqrt(tremor) + noise + recoil;
-  const yawo = breathAmp*.3e-3*Math.sin(breathPh*.5 + 1) + .18e-3*beat + (Math.sin(t*4.3 + 1) + Math.sin(t*7.9))*.1e-3*tremor;
+  const yawo = recoilYaw + breathAmp*.3e-3*Math.sin(breathPh*.5 + 1) + .18e-3*beat + (Math.sin(t*4.3 + 1) + Math.sin(t*7.9))*.1e-3*tremor;
   camera.quaternion.copy(baseQ).multiply(wobQ.setFromEuler(wobE.set(pitch, yawo, 0, 'YXZ')));
 }
 let autoRange = true;
@@ -500,16 +548,15 @@ renderer.setAnimationLoop(() => {
   baseQ.copy(camera.quaternion);
   wobble(dt, time);
   if (autoRange && mode !== 'ak') rangefinder();
-  if ((gust -= dt) <= 0 && !bullet) { newWind(); gust = 10 + Math.random()*8; }
+  if ((gust -= dt) <= 0 && !bullets.length) { newWind(); gust = 10 + Math.random()*8; }
   wind.lerp(windGoal, Math.min(1, dt*.7));
   waveFlags(time);
-  if (reload > 0) reload -= dt;
-  if (bullet) fly(dt);
+  for (const b of [...bullets]) fly(b, dt);
   if (restart > 0 && (restart -= dt) <= 0) reset();
 
   const pad = [...(navigator.getGamepads ? navigator.getGamepads() : [])].some(p => p && p.buttons.some(b => b.pressed));
-  if (pad && !padDown) shoot();
-  padDown = pad;
+  trigger = fireHeld || pad;
+  weaponUpdate(dt);
 
   // VR without buttons: keep the aim slow over the firing sector and the rifle fires itself
   camera.getWorldDirection(forward);
@@ -517,15 +564,15 @@ renderer.setAnimationLoop(() => {
   sway += (Math.min(turn/rad(10), 1) - sway) * Math.min(1, dt*3);
   const slow = turn < rad(2.5);
   const inSector = Math.abs(forward.y) < .12 && forward.z < -.82;
-  if (vr && slow && inSector && !bullet && reload <= 0 && shots > 0) {
-    if ((hold += dt) >= HOLD) { shoot(); hold = 0; }
+  if (vr && slow && inSector && reloadT <= 0 && cooldown <= 0 && burstLeft <= 0 && (mag > 0 || reserve > 0)) {
+    if ((hold += dt) >= HOLD) { press(); vrHoldT = .8; hold = 0; }
   } else hold = 0;
   breathHeld = holdBtn || (vr && hold > 0);
   if (lastBreathBtn !== holdBtn) { lastBreathBtn = holdBtn; $('breath').textContent = holdBtn ? 'Дихання затримано (тисни щоб видихнути)' : 'Затримка дихання'; $('breath').setAttribute('aria-pressed', holdBtn); }
   setArc(hold/HOLD);
 
   const side = Math.abs(wind.x) < .2 ? '' : wind.x > 0 ? '→ праворуч' : '← ліворуч';
-  const lines = [`Вітер ${wind.length().toFixed(1)} м/с ${side}`, `Набої: ${shots}  Бали: ${score}  Пульс ${Math.round(bpm)}` + (breathHeld ? `  Дих. ${Math.max(0, HOLD_MAX-holdT).toFixed(1)}с` : ''),
+  const lines = [`Вітер ${wind.length().toFixed(1)} м/с ${side}`, (mode === 'ak' ? FIRE[fireMode].name + ' · ' : '') + (reloadT > 0 ? `Перезаряджання ${reloadT.toFixed(1)}с` : `Маг ${mag}/${WSPEC[mode].mag}+${reserve}`) + `  Бали ${score}  ♥${Math.round(bpm)}` + (breathHeld ? `  Дих. ${Math.max(0, HOLD_MAX-holdT).toFixed(1)}с` : ''),
     (mode === 'ak' ? `Планка ${range/100} (${range} м)` : `Дальність ${range} м`) + ` · підйом ${(elevation()*1000).toFixed(1)} міл`, note];
   if (lines.join() !== lastHud) { lastHud = lines.join(); hud(lines); }
 
